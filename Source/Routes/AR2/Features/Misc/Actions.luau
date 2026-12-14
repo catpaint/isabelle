@@ -80,13 +80,16 @@ return function(self)
 			and CanRun(Character)
 	end
 
-	-- The logic step turns the zoom off whenever there is no ground under you, with the aim button still down. This is
-	-- what it would be on the ground: the same checks as characterLogicStep (Classes/Characters.lua).
+	-- The logic step turns the zoom off whenever there is no ground under you (in the air, or up a ladder), with the aim
+	-- button still down. This is what it would be on the ground: the same checks as characterLogicStep
+	-- (Classes/Characters.lua).
 	local function StillAiming(Character)
 		local Item = Character.EquippedItem
 
-		if not (Character.MoveState == "Falling" and Character.AimingInput and Item and Item.AimFieldOfView)
-		then
+		local Airborne = Character.MoveState == "Falling" and States["Misc/Actions/JumpAim"].Value
+		local OnLadder = Character.MoveState == "Climbing" and States["Misc/Actions/LadderEquip"].Value
+
+		if not ((Airborne or OnLadder) and Character.AimingInput and Item and Item.AimFieldOfView) then
 			return false
 		end
 
@@ -128,6 +131,8 @@ return function(self)
 		-- the signal are the ones kept from when they were wrapped, not read off the character again
 		rawset(Old.Spring, "StepTo", nil)
 		rawset(Old.Falling, "Fire", nil)
+		rawset(Old.Character, "Equip", nil)
+		rawset(Old.Character, "TryClimbing", nil)
 		pcall(function()
 			Old.Sprinting:Disconnect()
 		end)
@@ -145,7 +150,7 @@ return function(self)
 			local Speeds = Game.Configs.Character.MoveSpeeds
 
 			-- put back here, between the game turning it off and it telling the camera and animations that it changed
-			if States["Misc/Actions/JumpAim"].Value and StillAiming(Character) then
+			if StillAiming(Character) then
 				Character.Zooming = true
 			end
 
@@ -190,6 +195,46 @@ return function(self)
 			end
 
 			return Fire(Signal, ...)
+		end)
+
+		-- Character:Equip refuses while Climbing, Mounting or Dismounting and for nothing else to do with ladders, so for
+		-- that one call you are not on one
+		local Equip = Character.Equip
+
+		rawset(Character, "Equip", function(Self, Item, ...)
+			local Climbing, Mounting, Dismounting = Self.Climbing, Self.Mounting, Self.Dismounting
+			if not States["Misc/Actions/LadderEquip"].Value or not (Climbing or Mounting or Dismounting) then
+				return Equip(Self, Item, ...)
+			end
+
+			Self.Climbing, Self.Mounting, Self.Dismounting = false, false, false
+			local Ok, Done = pcall(Equip, Self, Item, ...)
+			Self.Climbing, Self.Mounting, Self.Dismounting = Climbing, Mounting, Dismounting
+
+			if not Ok then
+				error(Done, 0)
+			end
+
+			-- getting off puts back what you held when you got on, which is no longer what you chose
+			if Done then
+				Self.ClimbingReEquip = nil
+			end
+
+			return Done
+		end)
+
+		-- getting on puts your item away, it is taken out again straight after
+		local TryClimbing = Character.TryClimbing
+
+		rawset(Character, "TryClimbing", function(Self, Ladder, ...)
+			local Held = Self.EquippedItem
+			local Climbed = TryClimbing(Self, Ladder, ...)
+
+			if Climbed and Held and States["Misc/Actions/LadderEquip"].Value then
+				Self:Equip(Held)
+			end
+
+			return Climbed
 		end)
 
 		SprintWanted = Character.RunningInput == true
