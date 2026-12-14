@@ -72,7 +72,6 @@ return function(self)
 	local Angle = 0
 	local Kick = 0
 	local Spread = 0
-	local Moving = 0
 
 	-- the gun's own spread as a size on the screen: the cone's angle, scaled by how big the screen is at that field of view
 	local function GunSpread(Camera)
@@ -123,15 +122,6 @@ return function(self)
 		end
 		Spread += (SpreadNow - Spread) * Smooth
 
-		local Walking = 0
-		if States["Visuals/Crosshair/Moving"].Value then
-			local Root = Players.LocalPlayer.Character and Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-			if Root then
-				Walking = math.clamp(Vector3.new(Root.AssemblyLinearVelocity.X, 0, Root.AssemblyLinearVelocity.Z).Magnitude / 16, 0, 1.5) * 6
-			end
-		end
-		Moving += (Walking - Moving) * Smooth
-
 		-- holding the fire button with a gun out
 		local Firing = false
 		if States["Visuals/Crosshair/Kick"].Value or States["Visuals/Crosshair/Rotation"].Value == "On Shoot" then
@@ -144,7 +134,7 @@ return function(self)
 		local KickGap = if States["Visuals/Crosshair/Kick"].Value then Kick * 5 else 0
 		local Breath = if States["Visuals/Crosshair/Pulse"].Value then math.sin(Now * 5) * 2.5 else 0
 
-		Gap = math.max(Gap + Spread + Moving + KickGap + Breath, 0)
+		Gap = math.max(Gap + Spread + KickGap + Breath, 0)
 
 		--// Rotation
 		local Mode = States["Visuals/Crosshair/Rotation"].Value

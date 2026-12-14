@@ -128,6 +128,13 @@ return function(self)
 		})
 	end
 
+	--@ map
+	do
+		local Section = Tab:Section({ Name = "Map", Icon = "globe", Side = 2 })
+
+		Section:Toggle({ Name = "Players On Map", Default = false, Description = "Every player your game has loaded gets a marker with their name on the map. The markers are the game's own.", Flag = "Visuals/Players/Map" })
+	end
+
 	--@ chams
 	do
 		local Section = Tab:Section({ Name = "Chams", Icon = "smile", Side = 2 })

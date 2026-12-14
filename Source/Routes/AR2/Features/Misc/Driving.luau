@@ -1,6 +1,7 @@
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Base = require("@core/Base")
+local Hooks = require("@core/Hooks")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
@@ -450,7 +451,11 @@ return function(self)
 
 		local Inside = {}
 		if BoxOf == Controller.Instance then
-			local Found = workspace:GetPartBoundsInBox(Controller.Instance:GetPivot() * BoxOffset, BoxSize * 0.9, Params)
+			-- an overlap query takes OverlapParams, not the RaycastParams of the ray above
+			local Overlap = OverlapParams.new()
+			Overlap.FilterType = Enum.RaycastFilterType.Exclude
+			Overlap.FilterDescendantsInstances = { Controller.Instance }
+			local Found = workspace:GetPartBoundsInBox(Controller.Instance:GetPivot() * BoxOffset, BoxSize * 0.9, Overlap)
 			for _, Other in Found do
 				if #Inside < 4 then
 					table.insert(Inside, Other.Name)
@@ -543,11 +548,133 @@ return function(self)
 		end
 	end))
 
+	--// Ignore tire damage
+	-- The driver's game works the wheels' motors out itself, and slows a driven wheel whose condition (Health.Y) is under
+	-- 0.8 (Classes/VehicleControler.lua setWheelSpeeds). That cut is divided back out right after the game applies it.
+	-- Anything the server does to a damaged wheel stays.
+	do
+		local Step = Game.Classes.VehicleControler.Step
+		local Index = Step and Hooks.FetchUpvalue(Step, "setWheelSpeeds")
+
+		if Index then
+			local SetSpeeds
+			SetSpeeds = Hooks.new(debug.getupvalue(Step, Index), function(Controller, ...)
+				SetSpeeds(Controller, ...)
+
+				if not States["Misc/Vehicle/NoTireDamage"].Value then
+					return
+				end
+
+				for _, Wheel in Controller.Wheels:GetChildren() do
+					local Part = Wheel.PrimaryPart
+					local Motor = Wheel:FindFirstChild("Drive Motor")
+					local Info = Controller.Config.Physics.Wheels[Wheel.Name]
+					local Health = Part and Part:GetAttribute("Health")
+
+					if Motor and Info and Info.DoesDrive and typeof(Health) == "Vector2" and Health.Y < 0.8
+						and Part:FindFirstChild("Attachment")
+					then
+						Motor.AngularVelocity /= 1 - (1 - Health.Y / 0.8) * 0.7
+					end
+				end
+			end).Reference
+		else
+			warn("[Citadelle] ignore tire damage: could not find the wheel speed function")
+		end
+	end
+
+	--// Vehicle aura
+	-- What a vehicle runs over is decided by the server, from touches. A part with a TouchTransmitter is one the server
+	-- is listening to, so while you drive, players in range are made to "touch" those parts (firetouchinterest). Without
+	-- such a part, or an executor function for it, nothing happens. The server still judges speed and damage.
+	Tracker.NewThread(function()
+		while true do
+			task.wait(0.25)
+
+			if not States["Misc/Vehicle/Aura"].Value or not firetouchinterest or not GetDriven() then
+				continue
+			end
+
+			local Current = Game.Classes.Players.get()
+			local Character = Current and Current.Character
+			local Vehicle = Character and Character.Vehicle
+			local Folder = workspace:FindFirstChild("Characters")
+			if not Vehicle or not Folder then
+				continue
+			end
+
+			local Parts = {}
+			for _, Child in Vehicle:GetDescendants() do
+				if Child:IsA("TouchTransmitter") and Child.Parent:IsA("BasePart") then
+					table.insert(Parts, Child.Parent)
+				end
+			end
+
+			local Range = States["Misc/Vehicle/Aura/Range"].Value
+
+			for _, Model in Folder:GetChildren() do
+				local Root = Model ~= Character.Instance and Model:FindFirstChild("HumanoidRootPart")
+
+				if Root and (Root.Position - Character.RootPart.Position).Magnitude <= Range
+					and Game.Checks["Team Check"](nil, Model)
+				then
+					for _, Part in Parts do
+						pcall(firetouchinterest, Root, Part, 0)
+						pcall(firetouchinterest, Root, Part, 1)
+					end
+				end
+			end
+		end
+	end)
+
+	--// Suppress Step
+	-- The game steps every vehicle it simulates on Stepped (Classes/VehicleControler.lua): Controller:Step reads the keys,
+	-- moves the throttle and steering solvers, sets the wheels' drive motors and steering and adds the drag force. While flying
+	-- that works against the flight: the wheels drive and brake against nothing and the drag drags. The step is looked up on
+	-- the controller each time it runs, so a function placed on the controller itself takes its place and removing it puts
+	-- the game's back. Everything is stopped first, with one last step with no keys, so the wheels are not left spinning.
+	local Stepless = nil -- the controller whose step is replaced
+
+	local function Release()
+		if Stepless then
+			rawset(Stepless, "Step", nil)
+			Stepless = nil
+		end
+	end
+
+	local function Suppress(Controller)
+		if Stepless == Controller then
+			return
+		end
+
+		Release()
+
+		pcall(function()
+			for _, Solver in { Controller.ThrottleSolver, Controller.SteerSolver } do
+				Solver.Position, Solver.Velocity, Solver.Target = 0, 0, 0
+			end
+			Controller:Step(0, Vector3.zero)
+		end)
+
+		rawset(Controller, "Step", function() end)
+		Stepless = Controller
+	end
+
+	Base.OnCleanup(Release)
+
 	Tracker.Connection(RunService.PreSimulation:Connect(function(Delta)
 		local Controller = GetDriven()
 		if not Controller then
+			Release()
 			Flight, WasFlying, Landing = Vector3.zero, false, false
 			return
+		end
+
+		-- kept for as long as the vehicle is flown or brought down, and given back once it is on the ground again
+		if States["Misc/Vehicle/Fly/NoStep"].Value and (States["Misc/Vehicle/Fly/Enabled"].Value or WasFlying or Landing) then
+			Suppress(Controller)
+		else
+			Release()
 		end
 
 		-- again here: the vehicle steps on Stepped, and a report answered since the last frame may have reset it

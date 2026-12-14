@@ -14,6 +14,12 @@
 	Elements: Toggle, Slider, RangeSlider, Number, Dropdown, Colorpicker, Keybind, Button,
 	          Textbox, Label, Divider, Listbox.
 	Toggle and Label also accept Keybind = and Color = for inline controls.
+	Every toggle can have a key: right-click its row. The chip shows once a key is set (NoBind = true
+	leaves a toggle without one). Binding a key that is already in use asks first.
+	Instant (on by default, also a toggle on the settings page) opens and closes things without a
+	fade and drags them without smoothing, which is much lighter on a big menu.
+	Warning = true (or a string) marks an element as risky: a badge by its name, the reason on hover,
+	and on a toggle an amber switch while it is on. The first one turned on also says so once.
 	Every element returns an object with .Value and :Set(value, silent).
 
 	Options for Blossom.new: Title, Script, Build, Theme, MenuKey, Font (a font family string),
@@ -323,6 +329,8 @@ local LoopTime, LoopFrames = 0, 0 -- time spent in the frame loop, read by Bloss
 local FrameSplit = { Idle = { 0, 0, 0 }, Held = { 0, 0, 0 }, Drag = { 0, 0, 0 } }
 -- How many drags are running (window, section, slider, picker...). Read with Window:IsDragging().
 local DragDepth = 0
+-- No fades and no smoothing while dragging. Set with Window:SetInstant.
+local Instant = true
 local StatsWanted = false -- set by the first Blossom.Stats call
 local JobBuffer = {}
 local function ensureLoop()
@@ -1030,7 +1038,21 @@ function Fader:_apply(alpha)
 	end
 end
 
+-- Instant mode: where a fade ends up, with no frames in between.
+function Fader:_Jump(Visible, OnDone)
+	local Map = Tracks[self]
+	if Map and Map.Alpha then untrack(Map.Alpha) end
+	if self.Entries then
+		self:_apply(1)
+		self.Entries = nil
+	end
+	self.Alpha = Visible and 1 or 0
+	self.Root.Visible = Visible
+	if OnDone then task.defer(OnDone) end
+end
+
 function Fader:Show(onDone, preset)
+	if Instant then return self:_Jump(true, onDone) end
 	if not self.Entries then
 		self.Entries = captureFade(self.Root)
 		self.Alpha = 0
@@ -1047,6 +1069,7 @@ function Fader:Show(onDone, preset)
 end
 
 function Fader:Hide(onDone, preset)
+	if Instant then return self:_Jump(false, onDone) end
 	if not self.Entries then
 		self.Entries = captureFade(self.Root)
 		self.Alpha = 1
@@ -1110,7 +1133,19 @@ local function newGroupFader(host, content, margin)
 		group.Visible = false
 	end
 
+	-- Instant mode never moves the content into the group: reparenting a big menu is the slow part.
+	local function Jump(Visible, OnDone)
+		local Map = Tracks[group]
+		if Map and Map.GroupTransparency then untrack(Map.GroupTransparency) end
+		fading = false
+		leave()
+		group.GroupTransparency = 1
+		host.Visible = Visible
+		if OnDone then task.defer(OnDone) end
+	end
+
 	function fader:Show(onDone, preset)
+		if Instant then return Jump(true, onDone) end
 		host.Visible = true
 		enter()
 		fading = true
@@ -1124,6 +1159,7 @@ local function newGroupFader(host, content, margin)
 	end
 
 	function fader:Hide(onDone, preset)
+		if Instant then return Jump(false, onDone) end
 		enter()
 		fading = true
 		animate(group, "GroupTransparency", 1, preset or "Fast", {
@@ -1477,11 +1513,12 @@ end
 local function layoutSlots(item)
 	local x = 0
 	for _, slot in item.Slots do
+		if slot.Hidden then continue end
 		x += slot.Gap
 		slot.Frame.Position = Dim2(1, -x - 1, 0, floor((Metrics.Row - slot.Height) / 2) + 1)
 		x += slot.Width
 	end
-	if item.Label then item.Label.Size = Dim2(1, -(x + Metrics.Gap), 0, Metrics.Row) end
+	if item.Label then item.Label.Size = Dim2(1, -(x + Metrics.Gap + (item.Warned and 17 or 0)), 0, Metrics.Row) end
 end
 
 local function addSlot(item, frame, width, height, gap)
@@ -1502,7 +1539,7 @@ local function attachKeybind(section, item, options)
 	local chip, text = makeChip(item.Frame, keyName(object.Key))
 	local button = new("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 2 }, chip)
 	local slot = addSlot(item, chip, 18, Metrics.ChipH, Metrics.Gap)
-	fitChip(chip, text, 18, function(width)
+	local _, FitText = fitChip(chip, text, 18, function(width)
 		slot.Width = width
 		layoutSlots(item)
 	end)
@@ -1511,9 +1548,22 @@ local function attachKeybind(section, item, options)
 		if object.Listening then return Current.Accent end
 		return Current.InactiveText
 	end)
+	-- An Auto chip (the one every toggle gets) takes no room until it has a key or is waiting for one.
+	local function Fold()
+		if not options.Auto then return end
+		local Hidden = object.Key == nil and not object.Listening
+		if (slot.Hidden == true) ~= Hidden then
+			slot.Hidden = Hidden
+			chip.Visible = not Hidden
+			chip.Parent = not Hidden and item.Frame or nil
+			if not Hidden then FitText() end
+			layoutSlots(item)
+		end
+	end
 	function object.Refresh()
 		setText(text, object.Listening and "..." or keyName(object.Key))
 		refresh(text)
+		Fold()
 		if object.OnKeyChanged then object.OnKeyChanged() end
 	end
 	function object:Set(key, silent)
@@ -1522,13 +1572,10 @@ local function attachKeybind(section, item, options)
 		-- Keybind listeners hear about key and mode changes with (Key, Mode); the press is OnPress.
 		if not silent then changed(object, object.Key, object.Mode) end
 	end
-	button.MouseButton1Click:Connect(function()
-		object.Listening = true
-		win.Listening = object
-		object.Refresh()
-	end)
+	button.MouseButton1Click:Connect(function() win:_Listen(object) end)
 	button.MouseButton2Click:Connect(function() win:OpenKeybindMenu(chip, object) end)
 	object.Chip, object.Label = chip, text
+	Fold()
 	table.insert(win.Binds, object)
 	return object
 end
@@ -1558,14 +1605,14 @@ local function attachColor(section, item, options)
 	return color
 end
 
-local function addInlineControls(section, item, options, name)
+local function addInlineControls(section, item, options, name, auto)
 	local keybind, color
 	if options.Color then
 		color = attachColor(section, item, { Default = options.Color, Alpha = options.ColorAlpha, Callback = options.ColorCallback })
 	end
-	-- Keybind = false gives an empty keybind box, for a key the user picks
-	if options.Keybind ~= nil then
-		keybind = attachKeybind(section, item, { Key = options.Keybind or nil, Mode = options.KeybindMode, Name = options.KeybindName or name })
+	-- Every toggle (auto) has a keybind; on a Label, Keybind = false gives an empty box for a key the user picks.
+	if (auto and not options.NoBind) or (not auto and options.Keybind ~= nil) then
+		keybind = attachKeybind(section, item, { Key = options.Keybind or nil, Mode = options.KeybindMode, Name = options.KeybindName or name, Auto = auto })
 	end
 	return keybind, color
 end
@@ -1753,7 +1800,10 @@ function Section:Toggle(options)
 	})
 	item.Label = text
 	local track = new("Frame", {
-		Bg = function() return toggle.Value and Current.Accent or Current.Element end,
+		Bg = function()
+			if not toggle.Value then return Current.Element end
+			return options.Warning and Color3.fromRGB(236, 170, 72) or Current.Accent
+		end,
 		Size = Offset(Metrics.ToggleW - 2, Metrics.ToggleH - 2), Radius = FULL, Border = "Outline",
 	}, item.Frame)
 	addGradient(track)
@@ -1779,6 +1829,10 @@ function Section:Toggle(options)
 		toggle.Value = value
 		render(true)
 		syncHotkey()
+		if value and options.Warning and not win.WarningShown then
+			win.WarningShown = true
+			win:Notify({ Text = "Amber features can be detected or rubberband you.", Icon = "info", Color = Color3.fromRGB(236, 170, 72) })
+		end
 		if not silent then changed(toggle, value) end
 	end
 
@@ -1793,7 +1847,7 @@ function Section:Toggle(options)
 
 	local hotkeyName = options.KeybindName or (name == "Enabled" and self.Name) or name
 	options.KeybindName = hotkeyName
-	toggle.Keybind, toggle.Color = addInlineControls(self, item, options, hotkeyName)
+	toggle.Keybind, toggle.Color = addInlineControls(self, item, options, hotkeyName, true)
 	if toggle.Keybind then
 		toggle.Keybind.OnPress = function()
 			if toggle.Keybind.Mode == "Hold" then toggle:Set(true) else toggle:Set(not toggle.Value) end
@@ -1926,6 +1980,7 @@ end
 function Section:Slider(options)
 	local item = self:_item(Metrics.SliderH, "Slider", options.Name)
 	local caption = label(item.Frame, { Text = options.Name, Truncate = Enum.TextTruncate.AtEnd })
+	item.Caption = caption -- its width follows the value box, not the inline slots
 	local minimum, maximum = options.Min or 0, options.Max or 100
 	local decimals, suffix = options.Decimals or 0, options.Suffix or ""
 	local slider = { Value = minimum, Item = item, Callback = options.Callback }
@@ -1974,6 +2029,7 @@ end
 function Section:RangeSlider(options)
 	local item = self:_item(Metrics.SliderH, "Range Slider", options.Name)
 	local caption = label(item.Frame, { Text = options.Name, Truncate = Enum.TextTruncate.AtEnd })
+	item.Caption = caption -- its width follows the value box, not the inline slots
 	local minimum, maximum = options.Min or 0, options.Max or 100
 	local decimals, suffix = options.Decimals or 0, options.Suffix or ""
 	local default = options.Default or { minimum, maximum }
@@ -3627,14 +3683,43 @@ local function attachLocked(section, item, object, options)
 	item.LockReady = true
 end
 
--- Every element accepts DependsOn and Tooltip, applied after it's built.
+-- Warning: an element that could get the user noticed. Not a dialog: a mark that stays on the row.
+local WarningColor = Color3.fromRGB(236, 170, 72)
+local WarningText = "This could be detected, and might cause rubberbanding."
+
+local function AttachWarning(Item)
+	Item.Warned = true
+	local Caption = Item.Label or Item.Caption
+	if not Caption then return end
+	local Badge = new("Frame", {
+		Name = "Warning", BackgroundTransparency = 0, BackgroundColor3 = WarningColor, Size = Offset(12, 12), Radius = FULL,
+	}, Item.Frame)
+	new("TextLabel", {
+		Fg = function() return Color3.fromRGB(30, 22, 10) end, TextSize = 10, Text = "!", Weight = Enum.FontWeight.Bold,
+		TextXAlignment = Enum.TextXAlignment.Center, Size = Dim2(1, 0, 1, 0),
+	}, Badge)
+	local function Follow()
+		Badge.Position = Offset(math.ceil(Caption.TextBounds.X) + 5, floor((Metrics.Row - 12) / 2))
+	end
+	Caption:GetPropertyChangedSignal("TextBounds"):Connect(Follow)
+	Follow()
+	if Item.Label then layoutSlots(Item) end
+end
+
+-- Every element accepts DependsOn, Tooltip and Warning, applied after it's built.
 for _, method in { "Toggle", "Label", "Keybind", "Colorpicker", "Slider", "RangeSlider", "Number", "Dropdown", "Chips", "Button", "Textbox", "Listbox", "Paragraph", "Segmented", "PlayerDropdown", "PlayerList", "Divider" } do
 	local build = Section[method]
 	Section[method] = function(section, options, ...)
 		local object = build(section, options, ...)
 		local item = type(options) == "table" and type(object) == "table" and object.Item
 		if item then
-			if options.Tooltip then attachTooltip(section.Window, item, options.Tooltip) end
+			local Tip = options.Tooltip
+			if options.Warning then
+				local Reason = type(options.Warning) == "string" and options.Warning or WarningText
+				Tip = Tip and (Tip .. "\n\n" .. Reason) or Reason
+				AttachWarning(item)
+			end
+			if Tip then attachTooltip(section.Window, item, Tip) end
 			section.Window:_track(method, section, options, object)
 			if options.DependsOn ~= nil then attachDepends(section, item, options) end
 			attachLocked(section, item, object, options)
@@ -3697,7 +3782,7 @@ function Section:_beginDrag()
 			lift()
 		end
 		local goal = toLayer(point - grab)
-		animate(self.Root, "Position", Offset(goal.X, goal.Y), "Follow")
+		place(self.Root, "Position", Offset(goal.X, goal.Y), not Instant, "Follow")
 		local column, index = targetFor(point)
 		local current = table.find(column.Sections, self)
 		if column ~= self.Column or current ~= index then
@@ -4017,7 +4102,7 @@ end
 function Window:Notify(options)
 	if type(options) == "string" then options = { Text = options } end
 	local frame = new("Frame", { Bg = "Background", Size = Offset(60, 28), Radius = Metrics.FloatRadius, Border = "Outline", Visible = false }, self.Notifications)
-	makeIcon(frame, options.Icon or "check", 14, function() return RGB(112, 205, 132) end, "Background", { Position = Offset(8, 7) })
+	makeIcon(frame, options.Icon or "check", 14, function() return options.Color or RGB(112, 205, 132) end, "Background", { Position = Offset(8, 7) })
 	local text = label(frame, { Text = options.Text, TextSize = 12, X = 28, RowH = 28, W = 340, Truncate = Enum.TextTruncate.AtEnd })
 	local entry = { Frame = frame, Fader = newFader(frame) }
 	table.insert(self.NotifyStack, 1, entry)
@@ -4200,7 +4285,7 @@ function Window:_openDialog(handle)
 			b.Text.Position = Offset(floor((b.Width - 2 - math.ceil(b.Text.TextBounds.X)) / 2), b.TextY)
 			x -= 6
 		end
-		if handle.Shown then animate(modal, "Position", spot(0), "Smooth") end
+		if handle.Shown then place(modal, "Position", spot(0), not Instant, "Smooth") end
 	end
 	handle.Place = function() modal.Position = spot(0) end
 
@@ -4284,7 +4369,7 @@ function Window:_openDialog(handle)
 
 	handle.Shut = function()
 		if self.ActiveDialog == handle then self.ActiveDialog = nil end
-		animate(modal, "Position", spot(7), "Fast")
+		place(modal, "Position", spot(7), not Instant, "Fast")
 		fader:Hide(function()
 			host:Destroy()
 			local nextDialog = table.remove(self.DialogQueue, 1)
@@ -4294,7 +4379,7 @@ function Window:_openDialog(handle)
 
 	handle.Shown = true
 	modal.Position = spot(10)
-	animate(modal, "Position", spot(0), "Smooth")
+	place(modal, "Position", spot(0), not Instant, "Smooth")
 	fader:Show()
 end
 
@@ -4455,7 +4540,7 @@ function Window:ClosePopup()
 	self.LastPopupAnchor, self.LastPopupTime = popup.Anchor, os.clock()
 	if popup.OnClose then popup.OnClose() end
 	local position = popup.Frame.Position
-	animate(popup.Frame, "Position", Offset(position.X.Offset, position.Y.Offset - 4), "Fast")
+	place(popup.Frame, "Position", Offset(position.X.Offset, position.Y.Offset - 4), not Instant, "Fast")
 	popup.Fader:Hide()
 end
 
@@ -4468,10 +4553,81 @@ function Window:_openPopup(popup, anchor, absolute)
 	local y = math.clamp(floor(point.Y), 8, math.max(8, viewport.Y - size.Y.Offset - 8))
 	popup.Anchor = anchor
 	popup.Frame.Position = Offset(x, y - 6)
-	animate(popup.Frame, "Position", Offset(x, y), "Settle")
+	place(popup.Frame, "Position", Offset(x, y), not Instant, "Settle")
 	popup.Fader:Show()
 	self.ActivePopup = popup
 	return true
+end
+
+-- One keybind at a time waits for a key; the one that was waiting gives up.
+function Window:_Listen(Object)
+	local Previous = self.Listening
+	if Previous and Previous ~= Object then
+		Previous.Listening = false
+		Previous.Refresh()
+	end
+	self.Listening = Object
+	Object.Listening = true
+	Object.Refresh()
+end
+
+local function BindTitle(Bind)
+	local BindSection = Bind.Owner and Bind.Owner.Section
+	local BindTab = BindSection and BindSection.Tab
+	local BindName = Bind.Name or "Keybind"
+	if BindTab and BindSection.Name and BindTab.Name then return BindName .. " (" .. BindTab.Name .. " > " .. BindSection.Name .. ")" end
+	return BindName
+end
+
+-- Gives a keybind the key the user picked. When something else already has it, asks first: share it,
+-- take it away from the others, or leave things as they were.
+function Window:_Bind(Object, Key)
+	local Own = Object.MirrorOf or Object
+	local Others, Names, KeepsMenu = {}, {}, false
+	if Key and Key ~= Object.Key then
+		-- the menu key counts whether or not a settings page with its own keybind was built
+		if Key == self.MenuKey and Object ~= self.MenuBind then
+			KeepsMenu = true
+			table.insert(Names, "Menu Key (opens this menu)")
+		end
+		for _, Bind in self.Binds do
+			if Bind.Key == Key and Bind ~= Object and Bind ~= Own and Bind ~= self.MenuBind and not Bind.MirrorOf then
+				table.insert(Others, Bind)
+				table.insert(Names, BindTitle(Bind))
+			end
+		end
+	end
+	if #Names == 0 then
+		Object:Set(Key)
+		return
+	end
+	Object.Refresh()
+
+	local Lines = {}
+	for Index, BindName in Names do
+		if Index > 4 then
+			table.insert(Lines, "and " .. (#Names - 4) .. " more")
+			break
+		end
+		table.insert(Lines, BindName)
+	end
+	local Buttons = {
+		{ Text = "Cancel", Cancel = true },
+		{ Text = "Use Both", Primary = KeepsMenu, Callback = function() Object:Set(Key) end },
+	}
+	-- the menu key is never taken away: without it the menu could not be opened again
+	if not KeepsMenu then
+		table.insert(Buttons, { Text = "Replace", Primary = true, Callback = function()
+			for _, Bind in Others do Bind:Set(nil) end
+			Object:Set(Key)
+		end })
+	end
+	self:Dialog({
+		Title = keyName(Key) .. " is already bound",
+		Text = "It is used by:\n" .. table.concat(Lines, "\n") .. "\n\nBind it to " .. (Own.Name or "this") .. " as well" .. (KeepsMenu and "?" or ", or move it here?"),
+		Width = 340,
+		Buttons = Buttons,
+	})
 end
 
 function Window:OpenKeybindMenu(chip, object)
@@ -4599,6 +4755,10 @@ function Window:SetShadows(enabled)
 	end
 end
 
+function Window:SetInstant(Enabled)
+	Instant = Enabled == true
+end
+
 function Window:_makeDraggable(handle, target, allowed)
 	handle.InputBegan:Connect(function(input)
 		if not isClick(input) then return end
@@ -4608,7 +4768,7 @@ function Window:_makeDraggable(handle, target, allowed)
 			local delta = point - start
 			if delta.Magnitude < 1 and not self.Moved[target] then return end
 			self.Moved[target] = true
-			animate(target, "Position", self:_clamped(target, origin.X.Offset + delta.X, origin.Y.Offset + delta.Y), "Follow")
+			place(target, "Position", self:_clamped(target, origin.X.Offset + delta.X, origin.Y.Offset + delta.Y), not Instant, "Follow")
 		end)
 	end)
 end
@@ -5175,7 +5335,7 @@ function Window:OpenSearch()
 	search.Open = true
 	self:CloseFloating()
 	search.Modal.Position = self:_modalPosition(10)
-	animate(search.Modal, "Position", self:_modalPosition(0), "Smooth")
+	place(search.Modal, "Position", self:_modalPosition(0), not Instant, "Smooth")
 	search.Fader:Show()
 	search.Box:CaptureFocus()
 	local text = search.Box.Text
@@ -5195,7 +5355,7 @@ function Window:CloseSearch()
 	if not search.Open then return end
 	search.Open = false
 	search.Box:ReleaseFocus()
-	animate(search.Modal, "Position", self:_modalPosition(7), "Fast")
+	place(search.Modal, "Position", self:_modalPosition(7), not Instant, "Fast")
 	search.Fader:Hide()
 end
 
@@ -5536,6 +5696,7 @@ function Window:_mirror(object)
 	local settings = table.clone(spec.Options)
 	settings.NoSave, settings.Flag, settings.DependsOn, settings.DependsValue = true, nil, nil, nil
 	settings.Settings, settings.Color, settings.ColorCallback, settings.Keybind, settings.Callback = nil, nil, nil, nil, pull
+	settings.NoBind = true -- right-clicking the copy works on the original's key
 	if type(settings.Options) == "table" then settings.Options = table.clone(object.Options or settings.Options) end
 	if spec.Method == "Keybind" then settings.Callback = nil end
 	-- A player list is kept up to date by the original; the copy just follows its options.
@@ -5639,7 +5800,7 @@ end
 
 function Window:_buildElementMenu()
 	local pad, gap, rowH = Metrics.Pad, Metrics.Gap, Metrics.InputH
-	local width = 150
+	local width = 172
 	local inner = width - pad * 2
 	local frame, body, controls = self:_popupFrame(width, pad * 2 + rowH)
 	local menu = { Frame = frame, Fader = newGroupFader(frame, body, 16), Target = nil, Rows = {}, Width = width }
@@ -5657,6 +5818,19 @@ function Window:_buildElementMenu()
 		end)
 		menu.Rows[id] = { Button = button, Caption = caption }
 	end
+	local function BindOf(Target) return (Target.MirrorOf or Target).Keybind end
+	addRow("Bind", "key", "Set Keybind", function(Target)
+		local Bind = BindOf(Target)
+		self:_Listen(Bind)
+		-- a Favourites copy has no chip of its own to show that it is waiting
+		if Target.MirrorOf then self:Notify({ Title = "Keybind", Text = "Press a key for " .. (Bind.Name or "it") .. ". Escape clears it." }) end
+	end)
+	addRow("Mode", "gear", "Mode: Toggle", function(Target)
+		local Bind = BindOf(Target)
+		Bind.Mode = Bind.Mode == "Hold" and "Toggle" or "Hold"
+		changed(Bind, Bind.Key, Bind.Mode)
+	end)
+	addRow("Unbind", "reset", "Clear Keybind", function(Target) BindOf(Target):Set(nil) end)
 	addRow("Reset", "reset", "Reset", function(target) target:Reset() end)
 	addRow("Favourite", "check", "Favourite", function(target) self:Favourite(target) end)
 	addRow("Copy", "file", "Copy Flag", function(target)
@@ -5670,6 +5844,16 @@ function Window:OpenElementMenu(object, point)
 	local menu = self.ElementMenu
 	local owner = object.MirrorOf or object
 	local entries = {}
+	local Bind = owner.Keybind
+	if Bind then
+		table.insert(entries, "Bind")
+		setText(menu.Rows.Bind.Caption, Bind.Key and ("Key: " .. keyName(Bind.Key)) or "Set Keybind")
+		if Bind.Key then
+			table.insert(entries, "Mode")
+			table.insert(entries, "Unbind")
+			setText(menu.Rows.Mode.Caption, "Mode: " .. Bind.Mode)
+		end
+	end
 	if object.Reset then table.insert(entries, "Reset") end
 	-- A player list keeps its own player tracking, so it isn't copied into Favourites.
 	if self.FavouritesOn and owner.Flag and owner.MenuSpec and owner.MenuSpec.Method ~= "PlayerList" then table.insert(entries, "Favourite") end
@@ -5715,7 +5899,7 @@ function Window:_elementMenuAt(point)
 			end
 			if usable then
 				local chip = object.Chip or (object.Keybind and object.Keybind.Chip)
-				if chip and inside(chip, point) then return false end
+				if chip and chip.Visible and inside(chip, point) then return false end
 				local size = frame.AbsoluteSize
 				if size.X * size.Y < area then found, area = object, size.X * size.Y end
 			end
@@ -6013,7 +6197,8 @@ function Window:_ownedByTab(value, tab)
 		local inst = rawget(value, key)
 		if typeof(inst) == "Instance" and inst:IsDescendantOf(page) then return true end
 	end
-	local item = rawget(value, "Item")
+	-- a keybind with no key has its chip out of the tree, so its row is what says where it belongs
+	local item = rawget(value, "Item") or rawget(value, "Owner")
 	return type(item) == "table" and item ~= value and self:_ownedByTab(item, tab)
 end
 
@@ -6197,12 +6382,19 @@ function Window:BuildSettings(tab)
 	local menu = tab:Section({ Name = "Menu", Icon = "cube", Side = 2 })
 	local menuBind = menu:Keybind({ Name = "Menu Key", Default = self.MenuKey, NoSave = true })
 	menuBind.OnKeyChanged = function() self.MenuKey = menuBind.Key end
+	self.MenuBind = menuBind
 	menu:Toggle({ Name = "Watermark", Default = true, NoSave = true, Callback = function(value) self.Watermark.Visible = value end })
 	menu:Toggle({ Name = "Hotkey List", Default = true, NoSave = true, Callback = function(value) self.Hotkeys.Visible = value end })
 	self.UnlockMouseToggle = menu:Toggle({
 		Name = "Unlock Mouse", Default = self.UnlockMouse, NoSave = true,
 		Tooltip = "Frees the cursor while the menu is open, even in first person.",
 		Callback = function(value) self:SetUnlockMouse(value) end,
+	})
+	-- saved with configs, so turning it off sticks
+	menu:Toggle({
+		Name = "Instant Menu", Default = Instant,
+		Tooltip = "Opens and closes without a fade and drags without smoothing. Lighter on your frame rate; turn off for the animations.",
+		Callback = function(Value) self:SetInstant(Value) end,
 	})
 	menu:Dropdown({ Name = "Font", Options = FontOrder, Default = "Inter", NoSave = true, Callback = function(value) self:SetFont(value) end })
 	menu:Dropdown({ Name = "Text Weight", Options = WeightOrder, Default = BodyWeight.Name, NoSave = true, Callback = function(value) self:SetTextWeight(value) end })
@@ -6439,6 +6631,7 @@ function Blossom.new(options)
 	-- A Modal button frees the cursor from first-person camera lock while the menu is open.
 	-- UnlockMouse = false leaves the cursor as the game has it (locked in first person).
 	win.UnlockMouse = options.UnlockMouse ~= false
+	Instant = options.Instant ~= false
 	win.ModalButton = new("TextButton", { Modal = win.UnlockMouse, Size = Offset(1, 1) }, holder)
 
 	local sidebar = new("Frame", { Size = Dim2(0, Metrics.SidebarW, 1, 0) }, root)
@@ -6544,13 +6737,11 @@ function Blossom.new(options)
 			if isKey or isMouse then
 				win.Listening = nil
 				listening.Listening = false
-				if isKey and input.KeyCode == Enum.KeyCode.Escape then
-					listening.Key = nil
-				else
-					listening.Key = isKey and input.KeyCode or input.UserInputType
+				local Key = nil
+				if not (isKey and input.KeyCode == Enum.KeyCode.Escape) then
+					Key = isKey and input.KeyCode or input.UserInputType
 				end
-				listening.Refresh()
-				changed(listening, listening.Key, listening.Mode)
+				win:_Bind(listening, Key)
 			elseif isClick(input) then
 				win.Listening = nil
 				listening.Listening = false

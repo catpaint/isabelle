@@ -1,6 +1,7 @@
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
 local Base = require("@core/Base")
+local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
@@ -185,7 +186,9 @@ return function(self)
 	local Bob, FlinchSpring
 
 	RunService:BindToRenderStep("Citadelle No Shake", 9, function()
-		if not States["World/NoShake"].Value then
+		-- No Flinch (Movement tab) holds only the flinch spring, No Camera Shake both
+		local Shake, Flinched = States["World/NoShake"].Value, States["Misc/Actions/NoFlinch"].Value
+		if not Shake and not Flinched then
 			return
 		end
 
@@ -193,13 +196,52 @@ return function(self)
 			Bob, FlinchSpring = ShakeSprings()
 		end
 
-		if Bob then
+		if Bob and Shake then
 			Bob:SnapTo()
 		end
 
 		if FlinchSpring then
 			FlinchSpring.p = Vector3.zero
 			FlinchSpring.v = Vector3.zero
+		end
+	end)
+
+	--@ players on the map
+	-- the map has a view of its own for staff that marks every character (Interface/Map.lua EnableGodview), switched on
+	-- and off here
+	local Godview = false
+
+	Tracker.NewThread(function()
+		while true do
+			local Wanted = States["Visuals/Players/Map"].Value
+
+			if Wanted ~= Godview then
+				local Ok, Problem = pcall(function()
+					local Map = Game.Interface.Map
+					if Wanted then
+						Map:EnableGodview()
+					else
+						Map:DisableGodview()
+					end
+				end)
+
+				if Ok then
+					Godview = Wanted
+				else
+					warn("[Citadelle] players on map: " .. tostring(Problem))
+					task.wait(5)
+				end
+			end
+
+			task.wait(0.5)
+		end
+	end)
+
+	Base.OnCleanup(function()
+		if Godview then
+			pcall(function()
+				Game.Interface.Map:DisableGodview()
+			end)
 		end
 	end)
 
@@ -360,7 +402,11 @@ return function(self)
 			local Setting = if Camera.FirstPerson then UserSettings:GetSetting("FP Camera FoV") or 75 else UserSettings:GetSetting("TP Camera FoV") or 70
 			local Ratio = math.clamp(math.tan(math.rad(Zoomed) / 2) / math.tan(math.rad(Setting) / 2), 0, 1)
 
-			return Aim * Ratio
+			-- the aim setting is a flat cut, so it is eased in with the zoom: at full strength it would cut the
+			-- sensitivity by a quarter the moment the zoom starts to open or while it is almost closed
+			local Blend = math.clamp((Factor - 1) * 2, 0, 1)
+
+			return (1 - (1 - Aim) * Blend) * Ratio
 		end)
 
 		return if Ok then Scale else 1 / Factor
@@ -398,6 +444,10 @@ return function(self)
 			Factor = Goal
 		end
 
+		-- the lens eases out over about half a second, but the mouse does not: sensitivity is only lowered while the zoom
+		-- is on or opening, and is back to normal the moment it is switched off
+		local Holding = Goal > 1
+
 		local Camera = workspace.CurrentCamera
 		if Factor > 1.001 and Camera then
 			Lent = { Camera = Camera, FieldOfView = Camera.FieldOfView }
@@ -409,7 +459,7 @@ return function(self)
 			local Character = Current and Current.Character
 			local Aiming = Character and (Character.Zooming or (Character.BinocularsEnabled or "") ~= "")
 
-			if not Aiming then
+			if Holding and not Aiming then
 				local Table, View = GetAngles()
 				if Table then
 					Noted = { Table, Table.Yaw, Table.Pitch, ZoomedSensitivity(View, Camera.FieldOfView) }

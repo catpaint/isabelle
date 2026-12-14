@@ -15,9 +15,9 @@ return function(self)
 		local Fly = Section:Toggle({
 			Name = "Vehicle Fly",
 			Default = false,
-			Keybind = false,
 			KeybindName = "Vehicle Fly",
 			Description = "W and S fly where you look, A and D sideways, Space up, Left Control down. The server may notice a flying vehicle.",
+			Warning = true,
 			Flag = "Misc/Vehicle/Fly/Enabled",
 		})
 		Section:Slider({
@@ -73,6 +73,14 @@ return function(self)
 			Flag = "Misc/Vehicle/Fly/Safe",
 			DependsOn = Fly,
 		})
+		Section:Toggle({
+			Name = "Suppress Vehicle Step",
+			Default = false,
+			Description = "Stops the game's own driving step while you fly.",
+			Tooltip = "The game moves the wheels, steers and adds drag to your vehicle every frame. Off for the length of the flight, the wheels stand still and nothing drags on it. It is switched back on when you land or leave the seat.",
+			Flag = "Misc/Vehicle/Fly/NoStep",
+			DependsOn = Fly,
+		})
 	end
 
 	--@ handling
@@ -87,6 +95,7 @@ return function(self)
 			Decimals = 1,
 			Suffix = "x",
 			Description = "Multiplies the top speed, forwards and in reverse. The server may notice speeds the vehicle cannot reach.",
+			Warning = true,
 			Flag = "Misc/Vehicle/Speed",
 		})
 		Section:Slider({
@@ -97,6 +106,7 @@ return function(self)
 			Decimals = 1,
 			Suffix = "x",
 			Tooltip = "Motor strength: how fast it gets up to speed and climbs hills.",
+			Warning = true,
 			Flag = "Misc/Vehicle/Torque",
 		})
 		Section:Slider({
@@ -107,18 +117,21 @@ return function(self)
 			Decimals = 1,
 			Suffix = "x",
 			Tooltip = "Tyre friction. Higher slides less in turns.",
+			Warning = true,
 			Flag = "Misc/Vehicle/Grip",
 		})
 		Section:Toggle({
 			Name = "All Terrain",
 			Default = false,
 			Tooltip = "Sand, mud and grass drive like a road.",
+			Warning = true,
 			Flag = "Misc/Vehicle/AllTerrain",
 		})
 		Section:Toggle({
 			Name = "Full Steering",
 			Default = false,
 			Tooltip = "Keeps the full turning angle at high speed.",
+			Warning = true,
 			Flag = "Misc/Vehicle/FullSteering",
 		})
 	end
@@ -131,14 +144,30 @@ return function(self)
 			Name = "Keep Upright",
 			Default = false,
 			Description = "Turns the vehicle back onto its wheels when it tips over.",
+			Warning = true,
 			Flag = "Misc/Vehicle/Upright",
 		})
 		Section:Toggle({
 			Name = "Always Drivable",
 			Default = false,
 			Description = "Keeps the throttle working when the server says the vehicle can't drive, most likely no fuel or a broken engine. The server may notice.",
+			Warning = true,
 			Flag = "Misc/Vehicle/AlwaysDrivable",
 		})
+		Section:Toggle({
+			Name = "Ignore Tire Damage",
+			Default = false,
+			Description = "Damaged wheels drive at full speed. Only the slowdown your own game applies is removed.",
+			Warning = true,
+			Flag = "Misc/Vehicle/NoTireDamage",
+		})
+		local Aura = Section:Toggle({
+			Name = "Vehicle Aura",
+			Default = false,
+			Description = "While you drive, nearby players count as touched by your vehicle. Works only if the server listens for touches on it, and it may notice.",
+			Flag = "Misc/Vehicle/Aura",
+		})
+		Section:Slider({ Name = "Aura Range", Min = 5, Max = 30, Default = 12, Suffix = "st", Flag = "Misc/Vehicle/Aura/Range", DependsOn = Aura })
 		Section:Button({
 			Name = "Flip Upright",
 			Callback = function()

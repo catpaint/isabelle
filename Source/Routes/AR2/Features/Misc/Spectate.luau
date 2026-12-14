@@ -47,6 +47,82 @@ return function(self)
 		end
 	end
 
+	--// Free cam
+	-- The same borrowed camera, flown around on its own. The character stays: its walk speed and jump are held at zero
+	-- (Features/Misc/Actions.luau, Game.FreeCamActive), and the game's camera is told not to turn with the mouse, so you
+	-- keep facing the way you were.
+	local Position, Velocity = nil, Vector3.zero
+	local BlockAdded = false
+
+	Game.FreeCamActive = false
+
+	local function EndFreeCam()
+		Position, Velocity = nil, Vector3.zero
+		Game.FreeCamActive = false
+		Restore()
+		Game.SpectatePosition = nil
+
+		local Real = GameCamera()
+		if Real then
+			pcall(Game.Libraries.World.Set, Game.Libraries.World, Real.CFrame.Position, "Camera", 1)
+		end
+	end
+
+	local function FlyCam(Camera, Delta)
+		if not BlockAdded then
+			local CharacterCamera = Game.Libraries.Cameras:GetCamera("Character")
+			if CharacterCamera and CharacterCamera.AddPanningBlockCase then
+				BlockAdded = true
+				-- true means the camera may turn
+				CharacterCamera:AddPanningBlockCase(function()
+					return not Game.FreeCamActive
+				end)
+			end
+		end
+
+		if not Position then
+			local From = Camera.CFrame
+			local X, Y = From:ToOrientation()
+			Position, Pitch, Yaw = From.Position, X, Y
+		end
+
+		Game.FreeCamActive = true
+
+		local Rotation = CFrame.fromOrientation(Pitch, Yaw, 0)
+		local Move = Vector3.zero
+
+		if not UserInputService:GetFocusedTextBox() then
+			local function Axis(Positive, Negative)
+				return (if UserInputService:IsKeyDown(Positive) then 1 else 0)
+					- (if UserInputService:IsKeyDown(Negative) then 1 else 0)
+			end
+
+			Move = Rotation.LookVector * Axis(Enum.KeyCode.W, Enum.KeyCode.S)
+				+ Rotation.RightVector * Axis(Enum.KeyCode.D, Enum.KeyCode.A)
+				+ Vector3.yAxis * Axis(Enum.KeyCode.Space, Enum.KeyCode.LeftControl)
+
+			if Move.Magnitude > 0 then
+				Move = Move.Unit * States["Misc/FreeCam/Speed"].Value
+				if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+					Move *= States["Misc/FreeCam/Boost"].Value
+				end
+			end
+		end
+
+		local Smoothing = States["Misc/FreeCam/Smoothing"].Value
+		Velocity = if Smoothing > 0 then Velocity:Lerp(Move, 1 - math.exp(-Delta / (Smoothing * 0.3))) else Move
+		Position += Velocity * Delta
+
+		if not Saved then
+			Saved = { Camera = Camera, CFrame = Camera.CFrame, Focus = Camera.Focus, FieldOfView = Camera.FieldOfView }
+			Game.RealView = Saved
+		end
+
+		-- the game loads the map around here (the World.Set hook)
+		Game.SpectatePosition = Position
+		Camera.CFrame = Rotation + Position
+	end
+
 	-- puts the game's own values back on its camera
 	local function Restore()
 		if Saved then
@@ -72,7 +148,7 @@ return function(self)
 
 	-- turning the mouse turns the spectator view
 	Tracker.Connection(UserInputService.InputChanged:Connect(function(Input)
-		if Input.UserInputType ~= Enum.UserInputType.MouseMovement or not Watching then
+		if Input.UserInputType ~= Enum.UserInputType.MouseMovement or not (Watching or Position) then
 			return
 		end
 
@@ -84,10 +160,22 @@ return function(self)
 	RunService:BindToRenderStep("Citadelle Spectate Restore", Enum.RenderPriority.First.Value, Restore)
 
 	-- after everything: write the view over the game's camera for this frame to render
-	RunService:BindToRenderStep("Citadelle Spectate", Enum.RenderPriority.Last.Value, function()
+	RunService:BindToRenderStep("Citadelle Spectate", Enum.RenderPriority.Last.Value, function(Delta)
 		local Camera = GameCamera()
 		local Player = Game.SpectateTarget
 		Player = Player and Player.Parent == Players and Player or nil
+
+		-- spectating someone comes first
+		if States["Misc/FreeCam/Enabled"].Value and not Player and Camera then
+			if Watching then
+				Release()
+			end
+			FlyCam(Camera, Delta)
+			return
+		end
+		if Position then
+			EndFreeCam()
+		end
 
 		local Character = Player and Player ~= LocalPlayer and Player.Character
 		local Root = Character and Character:FindFirstChild("HumanoidRootPart")
@@ -153,6 +241,7 @@ return function(self)
 	Base.OnCleanup(function()
 		RunService:UnbindFromRenderStep("Citadelle Spectate")
 		RunService:UnbindFromRenderStep("Citadelle Spectate Restore")
+		Game.FreeCamActive = false
 		Release()
 	end)
 end

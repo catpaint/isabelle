@@ -1,12 +1,14 @@
 local Base = require("@core/Base")
 
--- Read by Features/Visuals/Loot.luau. Rarity and category come from the game's item data (RareItem, SpecialItem,
+-- Read by Features/Visuals/Loot.luau and Features/Visuals/Vehicles.luau (the vehicle ESP; its text size and outline come
+-- from the Players tab's Text section, and it has no fuel or health: the game only reads those from the server when you
+-- inspect a vehicle, other clients are not told). Rarity and category come from the game's item data (RareItem, SpecialItem,
 -- LegacyItem and EventItem marks, and the item Type). Containers are left out of the filters: the game only learns
 -- what is inside one when it is opened, so they cannot be filtered or hidden when empty. Items have no worth in the
 -- game's data, so there is no value option.
 return function(self)
 	local Tab = Base.Window:Tab({
-		Name = "Loot",
+		Name = "Objects",
 		Icon = "search",
 	})
 
@@ -62,6 +64,72 @@ return function(self)
 		local Section = Tab:Section({ Name = "World Objects", Icon = "cube", Side = 1 })
 
 		Section:Toggle({ Name = "Deployables", Default = false, Color = Color3.fromRGB(255, 140, 90), Description = "Tents, traps, barricades and storage.", Flag = "World/Deployables" })
+		Section:Toggle({ Name = "Corpses", Default = false, Color = Color3.fromRGB(200, 120, 255), Description = "Marks bodies, within the loot ESP's max distance.", Flag = "World/Corpses" })
+	end
+
+	--@ vehicle esp
+	do
+		local Section = Tab:Section({ Name = "Vehicle ESP", Icon = "cube", Side = 1 })
+
+		local Enabled = Section:Toggle({
+			Name = "Enabled",
+			Default = false,
+			KeybindName = "Vehicle ESP",
+			Description = "Draws information over every vehicle in range, cars and boats.",
+			Flag = "Visuals/Vehicles/Enabled",
+		})
+
+		local Boxes = Section:Toggle({
+			Name = "Boxes",
+			Default = false,
+			Color = Color3.fromRGB(180, 140, 255),
+			Tooltip = "A box that turns with the vehicle.",
+			Flag = "Visuals/Vehicles/Boxes",
+			DependsOn = Enabled,
+		})
+		Boxes:Settings():Segmented({
+			Name = "Box Style",
+			Options = { "Full", "Corners" },
+			Default = "Full",
+			Tooltip = "The whole box or its corners.",
+			Flag = "Visuals/Vehicles/BoxStyle",
+		})
+
+		Section:Toggle({
+			Name = "Names",
+			Default = false,
+			Color = Color3.fromRGB(180, 140, 255),
+			Tooltip = "The vehicle's name, like Humvee or Speed Boat.",
+			Flag = "Visuals/Vehicles/Names",
+			DependsOn = Enabled,
+		})
+		Section:Toggle({ Name = "Distance", Default = false, Tooltip = "Studs from you, under the box.", Flag = "Visuals/Vehicles/Distance", DependsOn = Enabled })
+		Section:Toggle({
+			Name = "Tracers",
+			Default = false,
+			Color = Color3.fromRGB(180, 140, 255),
+			Tooltip = "A line from the bottom of the screen to each vehicle.",
+			Flag = "Visuals/Vehicles/Tracers",
+			DependsOn = Enabled,
+		})
+		Section:Toggle({
+			Name = "Highlight",
+			Default = false,
+			Color = Color3.fromRGB(180, 140, 255),
+			Description = "Colors the vehicle through walls. Only the nearest 25 are highlighted: the game draws no more at once.",
+			Flag = "Visuals/Vehicles/Highlight",
+			DependsOn = Enabled,
+		})
+		Section:Slider({
+			Name = "Max Distance",
+			Min = 100,
+			Max = 5000,
+			Default = 2000,
+			Suffix = " studs",
+			Tooltip = "Vehicles farther than this are not drawn.",
+			Flag = "Visuals/Vehicles/MaxDistance",
+			DependsOn = Enabled,
+		})
 	end
 
 	--@ alert

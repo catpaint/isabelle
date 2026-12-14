@@ -357,6 +357,55 @@ return function(self)
 		Game.FixRespawn = nil
 	end)
 
+	--// Auto fix loading screen
+	-- Watches the game's "Loading character..." cover (Interface/Fade, set by Players.playButtonPress). The game takes it
+	-- away itself when the character arrives, and a few seconds after that is all it ever needs. So:
+	--   a character is in the world but the cover is still up for ClearAfter seconds: it missed the arrival, the cover is
+	--     taken away;
+	--   no character after ResendAfter seconds: the "Spawn In Character" request is sent once more, in case it was lost;
+	--   still none after MenuAfter seconds: the Play menu is opened (Fix Respawn Screen), so the spawn can be asked for
+	--     again by hand. Whether the server then places you is its call.
+	local ClearAfter, ResendAfter, MenuAfter = 2.5, 6, 14
+	local Since, Resent, Menued = nil, false, false
+
+	local function LoadingText()
+		local Ok, Text = pcall(function()
+			local Cover = Game.Interface.Fade.Gui.Cover
+			return if Cover.Visible and Cover.GroupTransparency < 0.9 then Cover.TextCanvas.Label.Text else ""
+		end)
+
+		return if Ok then Text else ""
+	end
+
+	Tracker.NewThread(function()
+		while true do
+			task.wait(0.5)
+
+			if not States["Misc/AutoFixLoading"].Value or LoadingText() ~= "LOADING CHARACTER..." then
+				Since, Resent, Menued = nil, false, false
+				continue
+			end
+
+			Since = Since or os.clock()
+			local Waited = os.clock() - Since
+			local Current = Game.Classes.Players.get()
+
+			if Current and Current.Character then
+				if Waited >= ClearAfter then
+					Game.FixRespawn()
+					Since, Resent, Menued = nil, false, false
+				end
+			elseif Waited >= MenuAfter and not Menued then
+				Menued = true
+				Game.FixRespawn()
+			elseif Waited >= ResendAfter and not Resent then
+				Resent = true
+				Notify("Still loading, asking the server to spawn you again.", "info")
+				pcall(function() Game.Libraries.Network:Send("Spawn In Character") end)
+			end
+		end
+	end)
+
 	-- the corpse camera ends once (now - StartTime) / Length reaches 1, Length being 10 seconds, or 1 with QuickRespawn
 	Tracker.Connection(RunService.Heartbeat:Connect(function()
 		if not States["Misc/FastRespawn"].Value then

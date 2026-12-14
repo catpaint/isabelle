@@ -47,11 +47,18 @@ return function(self)
 			Description = "Shots on a player or zombie count as headshots.",
 			Flag = "Combat/Guns/AlwaysHead",
 		})
-		Section:Toggle({
+		local Instant = Section:Toggle({
 			Name = "Instant Hit",
 			Default = false,
-			Description = "Bullets land on the next frame instead of flying, with the same drop. The server may notice hits that arrive too fast.",
+			Description = "Bullets land on the next frame instead of flying, with the same drop. The impact, flinch and sounds are instant on your side.",
 			Flag = "Combat/Guns/InstantHit",
+		})
+		Section:Toggle({
+			Name = "Match Travel Time",
+			Default = true,
+			Description = "Holds the hit back from the server until the bullet would really have got there, so it does not arrive too fast. Damage numbers and the kill come that much later, the impact on your screen does not.",
+			Flag = "Combat/Guns/InstantDelay",
+			DependsOn = Instant,
 		})
 		local Wallbang = Section:Toggle({
 			Name = "Wallbang",
@@ -67,6 +74,15 @@ return function(self)
 			Tooltip = "The most walls one shot goes through. A path with more is left as a normal shot.",
 			Flag = "Combat/Guns/Wallbang/Max",
 		})
+		local Manipulation = Section:Toggle({
+			Name = "Manipulation",
+			Default = false,
+			Description = "With silent aim on a covered target, the shot starts beside or above you, where the way is clear. Turn off the Visible Only check. The server may refuse the origin.",
+			Flag = "Combat/Guns/Manipulation",
+		})
+		Section:Slider({ Name = "Shift", Min = 1.5, Max = 10.5, Default = 4.5, Decimals = 1, Suffix = "st", Flag = "Combat/Guns/ManipulationRange", DependsOn = Manipulation })
+		local Burst = Section:Toggle({ Name = "Burst Fire", Default = false, Description = "Fires several bullets for each shot, each using a round. The server may drop the extra ones.", Flag = "Combat/Guns/Burst" })
+		Section:Slider({ Name = "Shots", Min = 2, Max = 5, Default = 2, Flag = "Combat/Guns/BurstShots", DependsOn = Burst })
 		Section:Toggle({
 			Name = "All Fire Modes",
 			Default = false,
@@ -140,6 +156,8 @@ return function(self)
 			Flag = "Combat/Melee/ShoveAura",
 		})
 
+		local BurstMelee = Section:Toggle({ Name = "Burst Melee", Default = false, Description = "Sends several hits for each swing that has a target. The server may drop the extra ones.", Flag = "Combat/Melee/Burst" })
+		Section:Slider({ Name = "Hits", Min = 2, Max = 5, Default = 2, Flag = "Combat/Melee/BurstHits", DependsOn = BurstMelee })
 		local Reach = Section:Toggle({
 			Name = "Long Reach",
 			Default = false,

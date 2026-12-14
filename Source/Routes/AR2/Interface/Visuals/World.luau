@@ -64,8 +64,7 @@ return function(self)
 		Section:Slider({ Name = "FoV", Min = 60, Max = 120, Default = 90, Suffix = "°", Tooltip = "Your field of view when not aiming.", Flag = "World/FOV/Amount", DependsOn = Fov })
 		Section:Toggle({
 			Name = "Zoom",
-			Default = false,
-			Keybind = false,
+			Default = false,
 			KeybindMode = "Hold",
 			KeybindName = "Zoom",
 			Description = "Zooms the view in. Click the box beside it to give it a key: it zooms while you hold the key. Right click the box to make the key switch it on and off instead.",

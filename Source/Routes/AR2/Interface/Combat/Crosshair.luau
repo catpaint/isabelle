@@ -76,7 +76,6 @@ return function(self)
 
 		Section:Divider({ Text = "Dynamic", DependsOn = Enabled })
 		Section:Toggle({ Name = "Follow Spread", Default = true, Description = "The gap grows with your gun's real spread.", Flag = "Visuals/Crosshair/Spread", DependsOn = Enabled })
-		Section:Toggle({ Name = "Expand When Moving", Default = false, Tooltip = "The gap opens while you walk or run.", Flag = "Visuals/Crosshair/Moving", DependsOn = Enabled })
 		Section:Toggle({ Name = "Kick When Firing", Default = true, Tooltip = "Opens up for a moment while you shoot.", Flag = "Visuals/Crosshair/Kick", DependsOn = Enabled })
 	end
 

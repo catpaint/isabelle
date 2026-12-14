@@ -8,7 +8,8 @@ local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
 local AllModes = { "Semiautomatic", "Burst", "Automatic" }
-local ReloadEvery = 1.5 -- seconds between reload attempts, the game answers a failed one with an error message
+local ReloadRefused = 1.5 -- seconds before trying again after the game refused (no ammo, already full): it answers with an error message
+local ReloadAgain = 0.15 -- seconds before the next try after one that went through, in case the server has not caught up
 
 local function Equipped()
 	local Current = Game.Classes.Players.get()
@@ -67,22 +68,23 @@ return function(self)
 		return false
 	end
 
-	local Last = 0
+	-- Looked at every frame: the reload starts the frame after the last round is fired, with no wait for a timer.
+	local NextTry = 0
 
-	Tracker.NewThread(function()
-		while true do
-			task.wait(0.25)
-
-			if States["Combat/Guns/AutoReload"].Value and os.clock() - Last > ReloadEvery then
-				local Character, Item = Equipped()
-
-				if Item and not Item.Reloading and Item.OnReload and IsEmpty(Item) then
-					Last = os.clock()
-					pcall(Item.OnReload, Item, Character)
-				end
-			end
+	Tracker.Connection(RunService.Heartbeat:Connect(function()
+		if os.clock() < NextTry
+			or not (States["Combat/Guns/AutoReload"].Value or (States["Combat/Rage/Enabled"].Value and States["Combat/Rage/Reload"].Value))
+		then
+			return
 		end
-	end)
+
+		local Character, Item = Equipped()
+
+		if Item and not Item.Reloading and Item.OnReload and IsEmpty(Item) then
+			local Ok, Started = pcall(Item.OnReload, Item, Character)
+			NextTry = os.clock() + (if Ok and Started then ReloadAgain else ReloadRefused)
+		end
+	end))
 
 	--@ keep firing through a reload
 	-- Classes/Characters.lua ends a held trigger when a reload starts: reloadAttempt runs the UseItem action with false,

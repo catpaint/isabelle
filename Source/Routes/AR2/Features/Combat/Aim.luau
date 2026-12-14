@@ -5,7 +5,6 @@ local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
 local Targeting = require("@core/Targeting")
 local Ballistics = require("@core/Ballistics")
-local Motion = require("@core/Motion")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
@@ -157,46 +156,6 @@ return function(self)
 		return true
 	end
 
-	--// Prediction, the same as silent aim (see GetLead in Hooks.luau)
-	local function GetLead(Target, Own)
-		local Velocity = Motion.GetVelocity(Target)
-		local Root = Target:FindFirstChild("HumanoidRootPart")
-		local Flat = Vector3.new(Velocity.X, 0, Velocity.Z)
-
-		if not Root then
-			return function(Time)
-				return Velocity * Time
-			end
-		end
-
-		local Params = RaycastParams.new()
-		Params.FilterType = Enum.RaycastFilterType.Exclude
-		Params.FilterDescendantsInstances = {
-			Target,
-			Own,
-			workspace:FindFirstChild("Effects"),
-			workspace:FindFirstChild("Characters"),
-			workspace:FindFirstChild("Zombies"),
-		}
-
-		local Ground = workspace:Raycast(Root.Position, Vector3.new(0, -300, 0), Params)
-		local Height = if Ground then Root.Position.Y - Ground.Position.Y else math.huge
-
-		if Height < 4.5 and Velocity.Y < 20 then
-			return function(Time)
-				return Flat * Time
-			end
-		end
-
-		local Pull = workspace.Gravity
-		local Floor = if Ground then -(Height - 3) else -math.huge
-
-		return function(Time)
-			local Rise = Velocity.Y * Time - 0.5 * Pull * Time ^ 2
-			return Flat * Time + Vector3.new(0, math.max(Rise, Floor), 0)
-		end
-	end
-
 	-- the point to aim at: the part, or with a gun in hand and prediction on, where the bullet has to be sent so it meets
 	-- the target. The shot starts where the game starts it (Reticle.GetFirearmTargetInfo): the camera in first person,
 	-- just behind the head otherwise.
@@ -227,7 +186,8 @@ return function(self)
 
 		local Globals = Game.Configs.Globals
 		local Speed = (Item.FireConfig.MuzzleVelocity or 0) * Globals.MuzzleVelocityMod
-		local Lead = if Predict then GetLead(Target, Character.Instance) else nil
+		local Instant = Game.InstantHitActive and Game.InstantHitActive()
+		local Lead = if Predict and not Instant then Game.GetLead(Target, Character.Instance) else nil
 		local Gravity = if Drop then Vector3.new(0, Globals.ProjectileGravity, 0) else Vector3.zero
 
 		local _, _, Point = Ballistics.Solve(Origin, Goal, Lead, Speed, Gravity)

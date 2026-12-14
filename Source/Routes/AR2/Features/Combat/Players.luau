@@ -3,6 +3,7 @@ local UserInputService = game:GetService("UserInputService")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
+local Targeting = require("@core/Targeting")
 local States = Base.Flags
 
 return function(self)
@@ -13,6 +14,66 @@ return function(self)
 			Cache[Property] = Value
 			Object[Property] = Value
 		end
+	end
+
+	do --@ auto ping
+		-- A world ping is a position and the type from your ping wheel, sent as the game sends it ("Set World Ping",
+		-- Classes/Characters.lua tryWorldPing). Your squad sees it. It goes out through pcall so that the caller the
+		-- game's tamper check notes is a C function, like the other packets sent from here.
+		local LastPing = 0
+
+		local function Ping()
+			local Now = os.clock()
+			if Now - LastPing < States["Combat/Ping/Interval"].Value then
+				return
+			end
+
+			local Current = Game.Classes.Players.get()
+			local Character = Current and Current.Character
+			if not Character or Character.Destroyed then
+				return
+			end
+
+			-- silent aim's target: the same field of view, checks and priority
+			local Target, Part = Game.GetTarget()
+			local Zombies = workspace:FindFirstChild("Zombies")
+			if not Part or not Part.Parent or (Zombies and Part:IsDescendantOf(Zombies)) then
+				return
+			end
+
+			local Model = Part:FindFirstAncestorOfClass("Model")
+			local Root = Model and Model:FindFirstChild("HumanoidRootPart")
+			if not Root or (Root.Position - Character.RootPart.Position).Magnitude > States["Combat/Ping/Distance"].Value then
+				return
+			end
+
+			if not Targeting.IsVisible(Target, Model, Part) then
+				return
+			end
+
+			local Index = Character.LastPingIndex or Character.DefaultPingIndex
+			if not Index then
+				return
+			end
+
+			LastPing = Now
+			local Network = Game.Libraries.Network
+			pcall(Network.Send, Network, "Set World Ping", Index, Root.Position)
+		end
+
+		Tracker.NewThread(function()
+			while true do
+				task.wait(0.2)
+
+				if States["Combat/Ping/Enabled"].Value then
+					local Ok, Problem = pcall(Ping)
+					if not Ok then
+						warn("[Citadelle] auto ping: " .. tostring(Problem))
+						task.wait(5)
+					end
+				end
+			end
+		end)
 	end
 
 	do --@ target line

@@ -35,7 +35,6 @@ return function(self)
 	end
 
 	local Teleport = Handlers and Handlers["Teleport Sequence"]
-	local KillPush = 150 -- studs a second down at the start of the fall
 	local LastPoint, DeathPoint, Pending, Moving = nil, nil, false, false
 	-- while a force kill is falling, where you are is not where you died, so the last position stops being updated
 	local Frozen = false
@@ -133,6 +132,9 @@ return function(self)
 	-- The server does not always take it: it may rubberband the move, or the landing is not counted. So a try is watched
 	-- until it ends one of three ways: you die, the server rubberbands you, or you land unhurt (given a moment for the
 	-- damage to arrive). Anything but death is followed by another try, up to MaxTries.
+	-- To be quick: the push down is a speed you choose (Fall Speed), and it is held while you are in the air, so the fall
+	-- never slows to gravity's own pace from the start. The wait for damage after landing and the pause between tries are
+	-- short. A faster landing also makes a fall that counts more likely, so fewer tries are needed.
 	local MaxTries = 10
 	local Killing = false
 	-- where to go after the next spawn, when the kill was made for that: { Name, Where, Gone }. Where gives the point
@@ -148,6 +150,7 @@ return function(self)
 	local function Throw(Character, Root)
 		local Ground = Root.Position
 		local Started = os.clock()
+		local Push = States["Misc/Kill/Speed"].Value
 		local Landed
 
 		if States["Misc/Kill/Method"].Value == "Void" then
@@ -156,7 +159,7 @@ return function(self)
 			Root.AssemblyLinearVelocity = Vector3.zero
 		else
 			Root.CFrame = Root.CFrame + Vector3.new(0, States["Misc/Kill/Height"].Value, 0)
-			Root.AssemblyLinearVelocity = Vector3.new(0, -KillPush, 0)
+			Root.AssemblyLinearVelocity = Vector3.new(0, -Push, 0)
 			Character.FallingStarted = Root.Position.Y
 		end
 
@@ -184,11 +187,17 @@ return function(self)
 				return false
 			end
 
-			if Root.Position.Y < Ground.Y + 25 and os.clock() - Started > 0.5 then
+			if Root.Position.Y < Ground.Y + 25 and os.clock() - Started > 0.2 then
 				Landed = Landed or os.clock()
 
-				if os.clock() - Landed > 1.5 then
+				if os.clock() - Landed > 0.9 then
 					return false
+				end
+			elseif States["Misc/Kill/Method"].Value ~= "Void" then
+				-- still falling: kept at the push speed or faster
+				local Velocity = Root.AssemblyLinearVelocity
+				if Velocity.Y > -Push then
+					Root.AssemblyLinearVelocity = Vector3.new(Velocity.X, -Push, Velocity.Z)
 				end
 			end
 		end
@@ -211,9 +220,6 @@ return function(self)
 			return false
 		elseif Character.Sitting then
 			Base.Notify("Get out of the vehicle first.", "info")
-			return false
-		elseif States["Misc/Float/Enabled"].Value then
-			Base.Notify("Turn Float off first.", "info")
 			return false
 		end
 
@@ -259,7 +265,7 @@ return function(self)
 				break
 			end
 
-			task.wait(0.5)
+			task.wait(0.15)
 		end
 
 		Killing = false
@@ -330,34 +336,8 @@ return function(self)
 		return List
 	end
 
-	-- the vehicle closest to you
-	local function NearestVehicle()
-		local Current = Game.Classes.Players.get()
-		local Root = Current and Current.Character and Current.Character.RootPart
-		local Origin = if Root then Root.Position else workspace.CurrentCamera.CFrame.Position
-
-		local Best, Distance = nil, math.huge
-		for _, Entry in VehicleList() do
-			local Spot = VehicleSpot(Entry.Model)
-			if Spot and (Spot - Origin).Magnitude < Distance then
-				Best, Distance = Entry.Model, (Spot - Origin).Magnitude
-			end
-		end
-
-		return Best, Distance
-	end
-
 	Game.Teleport = {
 		Vehicles = VehicleList,
-		NearestVehicle = NearestVehicle,
-		-- back to the last place of death, any time
-		Death = function()
-			if DeathPoint then
-				task.spawn(GoTo, DeathPoint + Vector3.new(0, 1, 0))
-			else
-				Base.Notify("You have not died yet.", "info")
-			end
-		end,
 		Kill = function()
 			task.spawn(KillLoop)
 		end,
@@ -384,16 +364,10 @@ return function(self)
 				end
 			end)
 		end,
-		-- the same for a vehicle (its model), by dying and being spawned there, or straight away with Direct
-		VisitVehicle = function(Model, Direct)
+		-- the same for a vehicle (its model): die, and be spawned there
+		VisitVehicle = function(Model)
 			if not VehicleSpot(Model) then
 				Base.Notify("That vehicle is gone.", "info")
-				return
-			end
-
-			if Direct then
-				Base.Notify(`Teleporting to the {Model.Name}.`, "info")
-				task.spawn(GoTo, VehicleSpot(Model))
 				return
 			end
 
@@ -540,117 +514,6 @@ return function(self)
 			Base.Notify(if Name then `Teleporting to {Name}.` else "Teleporting back to where you died.", "info")
 			GoTo(Point)
 		end)
-	end))
-
-	--// Float
-	-- Classes/Characters.lua checks the character every 0.1s for BodyMovers, VectorForce, LineForce, Torque and
-	-- Align* constraints and reports any it finds, so nothing is added to the character. Instead the root's upward
-	-- velocity is set before every physics step, gravity included: the humanoid falls into Freefall and you rise at Rise
-	-- Speed, still steering with the normal air control.
-	-- Landing: the game plays the fall impact (and the server most likely deals damage) when you land more than
-	-- FallDamageStart below Character.FallingStarted, the height a fall began. While floating, and while a slowed fall is
-	-- running, FallingStarted is kept at your current height, so a gentle landing is not counted as a long drop.
-	-- Slow Fall only covers the way down after a float, until you land, so normal falls are untouched
-	-- No Fall Damage covers every fall. The game's client only plays an animation on landing; the damage is the server's,
-	-- worked out from the position and velocity that each state report carries. The character is the client's to move,
-	-- so what is done is real and the reports stay true: the fall is never faster than a limit that shrinks as the ground
-	-- gets closer (2.5 a second for every stud, down to Landing Speed), so it ends in a walking-pace landing, and
-	-- FallingStarted is kept at the current height. If the server counts the height of the drop and not the speed it
-	-- lands at, this will not stop it, and there is no way to see which it is from here.
-	local Descending = false
-	local FallParams = RaycastParams.new()
-	FallParams.FilterType = Enum.RaycastFilterType.Exclude
-
-	Tracker.Connection(RunService.PreSimulation:Connect(function()
-		local Floating = States["Misc/Float/Enabled"].Value
-		local NoFall = States["Misc/NoFall/Enabled"].Value
-		if not Floating and not Descending and not NoFall then
-			return
-		end
-
-		local Current = Game.Classes.Players.get()
-		local Character = Current and Current.Character
-		local Root = Character and Character.RootPart
-		if not Root or Character.Destroyed or Character.Sitting or Character.Climbing then
-			Descending = false
-			return
-		end
-
-		local Velocity = Root.AssemblyLinearVelocity
-
-		if Floating then
-			Root.AssemblyLinearVelocity = Vector3.new(Velocity.X, States["Misc/Float/Speed"].Value, Velocity.Z)
-			Character.FallingStarted = Root.Position.Y
-			Descending = States["Misc/Float/SlowFall"].Value
-		elseif Character.MoveState ~= "Falling" then
-			-- landed (or swimming, climbing): the descent is over
-			Descending = false
-		else
-			local Limit = -math.huge
-
-			if Descending then
-				Limit = -States["Misc/Float/FallSpeed"].Value
-			end
-
-			if NoFall then
-				FallParams.FilterDescendantsInstances = { Character.Instance }
-				local Hit = workspace:Raycast(Root.Position, Vector3.new(0, -400, 0), FallParams)
-
-				-- no ground below at all (the map is not loaded there yet): left alone
-				if Hit then
-					local Safe = -math.clamp((Root.Position.Y - Hit.Position.Y) * 2.5, States["Misc/NoFall/Landing"].Value, 90)
-					Limit = math.max(Limit, Safe)
-				end
-			end
-
-			if Velocity.Y < Limit then
-				Root.AssemblyLinearVelocity = Vector3.new(Velocity.X, Limit, Velocity.Z)
-			end
-			Character.FallingStarted = Root.Position.Y
-		end
-	end))
-
-	--// Infinite jump
-	-- The game's own jump (attemptJump in Classes/Characters.lua) is refused while the humanoid is in Freefall, which is
-	-- the whole of a jump's air time. So a press of Space in the air sets the upward speed to the jump's own speed (the
-	-- Jump.JumpPower of Configs/Character, what the game gives a jump) and nothing else: the game's "Character Jumped"
-	-- event is not sent, since that is where the server counts jumps. The reports that follow show you going up, which
-	-- the server may find odd for a body in the air.
-	local Jumped = 0
-
-	Tracker.Connection(UserInputService.InputBegan:Connect(function(Input, Processed)
-		if Processed or Input.KeyCode ~= Enum.KeyCode.Space or not States["Misc/InfiniteJump/Enabled"].Value then
-			return
-		end
-
-		local Current = Game.Classes.Players.get()
-		local Character = Current and Current.Character
-		local Root = Character and Character.RootPart
-
-		if not Root or Character.Destroyed or Character.Sitting or Character.Climbing or Character.Vehicle
-			or Character.MoveState ~= "Falling" or States["Misc/Float/Enabled"].Value
-		then
-			return
-		end
-
-		-- once for each press
-		local Now = os.clock()
-		if Now - Jumped < 0.1 then
-			return
-		end
-		Jumped = Now
-
-		local Ok, Power = pcall(function()
-			return Game.Configs.Character.Jump.JumpPower
-		end)
-
-		if not Ok or type(Power) ~= "number" then
-			Power = Character.Humanoid.JumpPower
-		end
-
-		local Velocity = Root.AssemblyLinearVelocity
-		Root.AssemblyLinearVelocity = Vector3.new(Velocity.X, Power, Velocity.Z)
-		Character.FallingStarted = Root.Position.Y
 	end))
 
 	--// Spin bot

@@ -1,12 +1,14 @@
 local Players = game:GetService("Players")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
+local Hooks = require("@core/Hooks")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
 local LocalPlayer = Players.LocalPlayer
 
 local Stats = game:GetService("Stats")
+local SoundService = game:GetService("SoundService")
 
 local DefaultMax = 100 -- the game's health bar is a Stats object, 0 to 100
 local ForgetAfter = 30 -- seconds without a hit before a player is counted as healed
@@ -16,6 +18,155 @@ local MaxDistance = 10 -- how close a player has to be to the hit position to be
 -- game keeps its handlers for network events in a table (an upvalue of Network.Add) and calls them by name, so the
 -- entry is wrapped here instead of hooking any function: the game's own handler still runs first.
 return function(self)
+	--// Hit sounds
+	-- A sound for every hit the server confirms ("Bullet Damage"). That message only says where and how much, so the part
+	-- that was hit comes from your own bullets: the impact kept here that landed nearest to it, a head, a limb or the body.
+	local Landed = {} -- { Time, Position, Kind }
+	local LastSound = 0
+
+	local function KindOf(Part)
+		local Name = Part.Name
+
+		if Name == "Head" then
+			return "Head"
+		elseif Name:find("Arm") or Name:find("Leg") or Name:find("Hand") or Name:find("Foot") then
+			return "Limb"
+		end
+
+		return "Body"
+	end
+
+	local function SoundId(Kind)
+		local Name = States["Combat/HitSound/Body"].Value
+		if Kind ~= "Body" then
+			local Chosen = States["Combat/HitSound/" .. Kind].Value
+			if Chosen and Chosen ~= "Same As Body" then
+				Name = Chosen
+			end
+		end
+
+		if Name == "Custom" then
+			return tostring(States["Combat/HitSound/Custom"].Value or ""):match("%d+")
+		end
+
+		return Game.HitSounds.Ids[Name]
+	end
+
+	local function PlaySound(Kind)
+		local Id = SoundId(Kind)
+		if not Id then
+			return
+		end
+
+		local Sound = Instance.new("Sound")
+		Sound.SoundId = "rbxassetid://" .. Id
+		Sound.Volume = States["Combat/HitSound/Volume"].Value
+		Sound.PlaybackSpeed = States["Combat/HitSound/Pitch"].Value
+		Sound.Parent = SoundService
+		Sound.Ended:Connect(function()
+			Sound:Destroy()
+		end)
+		Sound:Play()
+
+		-- one that never loads or never ends is not left behind
+		task.delay(10, function()
+			Sound:Destroy()
+		end)
+	end
+
+	Game.HitSoundPreview = function(Kind)
+		PlaySound(Kind or "Body")
+	end
+
+	-- The game's own hit sound is a clone of a sound under ReplicatedStorage.Assets.Sounds.Impact, made by Resources:Get
+	-- in the middle of impactEffects and played by that function right after (Bullets.lua), so it is muted on the way
+	-- out of Get: the clone is the game's to play, only its volume is taken.
+	do
+		local Resources = Game.Libraries.Resources
+		local Get
+		Get = Hooks.new(Resources.Get, function(Class, Path, ...)
+			local Result = Get(Class, Path, ...)
+
+			if type(Path) == "string"
+				and Path:find("^ReplicatedStorage%.Assets%.Sounds%.Impact%.")
+				and typeof(Result) == "Instance"
+				and Result:IsA("Sound")
+				and States["Combat/HitSound/Enabled"] and States["Combat/HitSound/Enabled"].Value
+				and States["Combat/HitSound/Replace"] and States["Combat/HitSound/Replace"].Value
+			then
+				Result.Volume = 0
+			end
+
+			return Result
+		end).Reference
+	end
+
+	-- one sound for a burst, a shotgun lands every pellet in the same frame
+	local function Ping(Kind)
+		local Now = os.clock()
+		if Now - LastSound < 0.04 then
+			return
+		end
+
+		LastSound = Now
+		PlaySound(Kind)
+	end
+
+	Tracker.Connection(Game.Libraries.Bullets.LocalHit:Connect(function(Part, _, _, Landing)
+		local Raycasting = Game.Libraries.Raycasting
+
+		if typeof(Part) ~= "Instance" or not Part:IsA("BasePart") then
+			return
+		end
+
+		-- only bullets that hit a player or a zombie
+		if not (Raycasting:IsHitCharacter(Part) or Raycasting:IsHitZombie(Part)) then
+			return
+		end
+
+		local Kind = KindOf(Part)
+
+		-- the game's own sound plays now (a frame later at most), so this does too, without waiting on the server
+		if States["Combat/HitSound/Enabled"].Value and States["Combat/HitSound/Instant"].Value then
+			Ping(Kind)
+		end
+
+		table.insert(Landed, {
+			Time = os.clock(),
+			Position = if typeof(Landing) == "Vector3" then Landing else Part.Position,
+			Kind = Kind,
+		})
+		if #Landed > 16 then
+			table.remove(Landed, 1)
+		end
+	end))
+
+	local function Hurt(Position, Damage)
+		-- Instant has already played it when the bullet landed
+		if not States["Combat/HitSound/Enabled"].Value or States["Combat/HitSound/Instant"].Value or type(Damage) ~= "number" or Damage <= 0 then
+			return
+		end
+
+		local Now = os.clock()
+		-- a shotgun answers once per pellet, one sound is enough
+		if Now - LastSound < 0.04 then
+			return
+		end
+		LastSound = Now
+
+		local Kind, Best = "Body", 25
+		if typeof(Position) == "Vector3" then
+			for _, Entry in Landed do
+				local Distance = (Entry.Position - Position).Magnitude
+				if Now - Entry.Time < 2 and Distance < Best then
+					Kind, Best = Entry.Kind, Distance
+				end
+			end
+		end
+
+		PlaySound(Kind)
+	end
+
 	local Handlers
 
 	for _, Value in debug.getupvalues(Game.Libraries.Network.Add) do
@@ -96,13 +247,15 @@ return function(self)
 		Total.Damage += Damage
 		Total.Time = os.clock()
 
-		if not States["Combat/Visuals/HitNotify"].Value then
-			return
-		end
-
 		local Mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 		local Theirs = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
 		local Distance = Mine and Theirs and (Mine.Position - Theirs.Position).Magnitude or 0
+
+		Game.ShotLog(`Hit {Player.Name} for {math.round(Damage)}  |  {math.round(Distance)} studs`, "Hit")
+
+		if not States["Combat/Visuals/HitNotify"].Value then
+			return
+		end
 
 		Base.Notify({
 			Text = string.format(
@@ -115,6 +268,61 @@ return function(self)
 			Icon = "target",
 		})
 	end
+
+	--// Shot log
+	-- The last hits and rejected shots as lines on the screen, under each other, gone after a while
+	local LogLines = 8
+	local LogFor = 12
+	local Entries = {} -- { Time, Text, Color }
+	local Labels = {}
+
+	local HitColor = Color3.fromRGB(140, 230, 140)
+	local RejectColor = Color3.fromRGB(240, 120, 110)
+
+	local function Log(Text, Color)
+		if not States["Combat/Visuals/ShotLog"].Value then
+			return
+		end
+
+		table.insert(Entries, { Time = os.clock(), Text = `{os.date("%H:%M:%S")}  {Text}`, Color = Color })
+		if #Entries > LogLines then
+			table.remove(Entries, 1)
+		end
+	end
+
+	Game.ShotLog = function(Text, Kind)
+		Log(Text, if Kind == "Hit" then HitColor else RejectColor)
+	end
+
+	for Index = 1, LogLines do
+		Labels[Index] = Tracker.Drawing("Text", {
+			Visible = false,
+			Size = 14,
+			Outline = true,
+			Position = Vector2.new(12, 260 + (Index - 1) * 16),
+		})
+	end
+
+	Tracker.NewThread(function()
+		while true do
+			task.wait(0.2)
+
+			local Now = os.clock()
+			while Entries[1] and (Now - Entries[1].Time > LogFor or not States["Combat/Visuals/ShotLog"].Value) do
+				table.remove(Entries, 1)
+			end
+
+			for Index, Label in Labels do
+				local Entry = Entries[Index]
+
+				if Entry then
+					Label.Text = Entry.Text
+					Label.Color = Entry.Color
+				end
+				Label.Visible = Entry ~= nil
+			end
+		end
+	end)
 
 	--// Rejected shots
 	-- Every impact the game reports is sent to the server, which works out whether it was a real hit and, if it was,
@@ -130,7 +338,7 @@ return function(self)
 	local NoticeEvery = 2 -- seconds between notices about the same player, the count in them adds up meanwhile
 
 	Game.ShotSent = function(Position)
-		if typeof(Position) ~= "Vector3" or not States["Combat/Visuals/RejectNotify"].Value then
+		if typeof(Position) ~= "Vector3" or not (States["Combat/Visuals/RejectNotify"].Value or States["Combat/Visuals/ShotLog"].Value) then
 			return
 		end
 
@@ -212,6 +420,7 @@ return function(self)
 
 					Total.Count += 1
 					Total.Distance = Entry.Distance
+					Log(`Rejected on {Entry.Player.Name}  |  {math.round(Entry.Distance)} studs`, RejectColor)
 				end
 			end
 
@@ -246,6 +455,7 @@ return function(self)
 		if typeof(Position) == "Vector3" then
 			pcall(Answered, Position)
 		end
+		pcall(Hurt, Position, Damage)
 		pcall(Report, Position, Damage)
 
 		return table.unpack(Results, 1, Results.n)
@@ -259,7 +469,9 @@ return function(self)
 
 	Base.OnCleanup(function()
 		Game.ShotSent = nil
+		Game.ShotLog = nil
 		Game.EstimateHealth = nil
+		Game.HitSoundPreview = nil
 		if Handlers["Bullet Damage"] == Wrapped then
 			Handlers["Bullet Damage"] = Original
 		end

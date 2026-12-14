@@ -166,8 +166,9 @@ return function(self)
 		local ShowItems = Enabled and States["World/Loot/Items"].Value
 		local ShowDeployables = States["World/Deployables"].Value
 		local Alert = States["World/Loot/Alert"].Value
+		local ShowCorpses = States["World/Corpses"].Value
 
-		if not (ShowContainers or ShowItems or ShowDeployables or Alert) then
+		if not (ShowContainers or ShowItems or ShowDeployables or ShowCorpses or Alert) then
 			return
 		end
 
@@ -285,6 +286,24 @@ return function(self)
 				local Distance = (Part.Position - Origin).Magnitude
 				if Distance <= MaxDistance and EntityOf(Deployable) then
 					AddMark(Part, DeployableNames[Deployable.Name] or (DisplayName(Deployable.Name)), Color, Opacity, Distance)
+				end
+			end
+		end
+
+		-- bodies lie in workspace.Corpses (Classes/Players.lua)
+		local Corpses = ShowCorpses and workspace:FindFirstChild("Corpses")
+		if Corpses then
+			local Color, Opacity = ToggleColor("World/Corpses")
+
+			for _, Corpse in Corpses:GetChildren() do
+				local Part = PartOf(Corpse)
+				if not Part then
+					continue
+				end
+
+				local Distance = (Part.Position - Origin).Magnitude
+				if Distance <= MaxDistance then
+					AddMark(Part, if Players:FindFirstChild(Corpse.Name) then `{Corpse.Name}'s body` else "Corpse", Color, Opacity, Distance)
 				end
 			end
 		end

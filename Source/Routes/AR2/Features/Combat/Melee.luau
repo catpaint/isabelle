@@ -266,6 +266,19 @@ local function Swing(Character, Item)
 			for Number = 1, Count do
 				SendHit(Character, Item, AttackId, Targets[Number], Reach)
 			end
+
+			-- Burst Melee: more swings sent for the one you see, each with its own id and hits, as if swung a moment
+			-- apart. The server has the weapon's swing time and may drop them.
+			if States["Combat/Melee/Burst"].Value and Count > 0 then
+				for Extra = 2, States["Combat/Melee/BurstHits"].Value do
+					local Id = AttackId + (Extra - 1) * 0.001
+					Send("Melee Swing", "MeleeSwing", { AttackId = Id, WeaponId = Item.Id, ComboIndex = Index }, Character.PacketKey)
+
+					for Number = 1, Count do
+						SendHit(Character, Item, Id, Targets[Number], Reach)
+					end
+				end
+			end
 		end))
 	end
 
@@ -329,11 +342,11 @@ return function(self)
 		Wrapped[Inner] = Original
 
 		rawset(Inner, "OnUse", function(Used, Character, ...)
-			local Ready = States["Combat/Melee/Reach"].Value
+			local Ready = (States["Combat/Melee/Reach"].Value or States["Combat/Melee/Burst"].Value)
 				and not Busy
 				and Character
 				and Character.EquippedItem == Used
-				and #FindTargets(Character, States["Combat/Melee/ReachStuds"].Value) > 0
+				and #FindTargets(Character, (GetReach(2))) > 0
 
 			if not Ready then
 				return Original(Used, Character, ...)
@@ -356,7 +369,7 @@ return function(self)
 
 			local Character, Item = EquippedMelee()
 
-			if States["Combat/Melee/Reach"].Value then
+			if States["Combat/Melee/Reach"].Value or States["Combat/Melee/Burst"].Value then
 				if Item then
 					Wrap(Item)
 				end

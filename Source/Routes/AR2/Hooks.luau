@@ -97,11 +97,18 @@ return function(self)
 				return Original(Class, Camera, Gun, Bloom)
 			end
 
-			-- the game reads Zooming and FirstPerson off these, everything else comes through from the real ones
-			local Zoomed = setmetatable({ Zooming = true }, { __index = Class })
+			-- Walking adds spread on top of the cone: the move bloom (the speed you are going, Bullets.lua's MoveBloom,
+			-- passed in as Bloom) times the gun's moving spread, and a flat amount while falling. Both are taken out, so
+			-- the cone is the same standing, walking, running or in the air. BulletFired carries the bloom to the server
+			-- as well, and is zeroed to match (see the Encode hook at the bottom).
+			-- The game reads Zooming, FirstPerson and MoveState off these, everything else comes through from the real ones.
+			local Zoomed = setmetatable({
+				Zooming = true,
+				MoveState = if Class.MoveState == "Falling" then "Walking" else Class.MoveState,
+			}, { __index = Class })
 			local FirstPerson = setmetatable({ FirstPerson = true }, { __index = Camera })
 
-			return Original(Zoomed, FirstPerson, Gun, Bloom)
+			return Original(Zoomed, FirstPerson, Gun, 0)
 		end).Reference
 	else
 		warn("[Citadelle] no spread: could not find getSpredAngle in Bullets.Fire")
@@ -117,8 +124,55 @@ return function(self)
 	-- frame: a hitch for each shot. The wait of one frame keeps the order the server expects: Bullets.Fire sends "Bullet Fired"
 	-- right after starting the bullet, so the hit cannot go out before it.
 	-- This is set up before the Fire hook, for the same reason as no spread.
+	-- Match Travel Time: run that fast, the hit packet would reach the server long before the bullet could have got there.
+	-- Everything on this side is instant (the impact, the sound, the flinch), but the packet is held back until the time
+	-- the bullet would really have flown. castLocalBullet builds it with Packets:Encode right before sending it, so its
+	-- own copy of Packets is swapped for a stand-in whose Encode waits first (a wait before Encode, not after, so the
+	-- packet's nonce is made when it is sent, in step with the others). How long: the shot's server time is its seed
+	-- (workspace:GetServerTimeNow() when it was fired), the flight time is solved from where the shot started (noted by the
+	-- Fire hook), where it landed, the muzzle velocity and the drop: |Landing - Origin - Gravity * T^2| = Speed * T.
 	local InstantHit = false
 	local InstantSlice = 0.4 -- seconds of flight run per frame
+	local InstantShots = {} -- ShotSeed = { Origin, Gun, Time }
+	local FlightGlobals = nil
+
+	local function NoteShot(Seed, Gun, Origin)
+		if not InstantHit or type(Seed) ~= "number" or type(Gun) ~= "table" or typeof(Origin) ~= "Vector3" then
+			return
+		end
+
+		local Now = os.clock()
+		for Key, Shot in InstantShots do
+			if Now - Shot.Time > 15 then
+				InstantShots[Key] = nil
+			end
+		end
+
+		InstantShots[Seed] = { Origin = Origin, Gun = Gun, Time = Now }
+	end
+
+	-- seconds the bullet of this impact would have been flying, nil when the shot is not known
+	local function FlightTime(Arguments)
+		local Shot = InstantShots[Arguments.ShotSeed]
+		local Position = Arguments.Position
+
+		if not Shot or not FlightGlobals or typeof(Position) ~= "Vector3" then
+			return nil
+		end
+
+		local Speed = Shot.Gun.FireConfig.MuzzleVelocity * FlightGlobals.MuzzleVelocityMod
+		if type(Speed) ~= "number" or Speed <= 0 then
+			return nil
+		end
+
+		local Time = (Position - Shot.Origin).Magnitude / Speed
+		for _ = 1, 6 do
+			Time = (Position - Shot.Origin - Vector3.new(0, FlightGlobals.ProjectileGravity * Time * Time, 0)).Magnitude / Speed
+		end
+
+		return Time
+	end
+
 	do
 		local CastIndex = Hooks.FetchUpvalue(Bullets.Fire, "castLocalBullet") or 6
 		local CastLocalBullet = debug.getupvalue(Bullets.Fire, CastIndex)
@@ -154,10 +208,69 @@ return function(self)
 				pcall(debug.setupvalue, CastLocalBullet, ServiceIndex, RunService)
 			end)
 			InstantHit = true
+
+			local RealPackets = Game.Libraries.Packets
+			local PacketsIndex
+
+			for Index, Value in debug.getupvalues(CastLocalBullet) do
+				if rawequal(Value, RealPackets) then
+					PacketsIndex = Index
+				elseif type(Value) == "table" and FlightGlobals == nil then
+					local Ok, Has = pcall(function()
+						return Value.MuzzleVelocityMod ~= nil and Value.ProjectileGravity ~= nil
+					end)
+
+					if Ok and Has then
+						FlightGlobals = Value
+					end
+				end
+			end
+
+			if PacketsIndex and FlightGlobals then
+				local PacketStandIn = setmetatable({
+					Encode = function(_, Name, Arguments, ...)
+						if Name == "BulletImpact" and type(Arguments) == "table"
+							and States["Combat/Guns/InstantHit"].Value and States["Combat/Guns/InstantDelay"].Value
+						then
+							local Ok, Flight = pcall(FlightTime, Arguments)
+							local Seed = Arguments.ShotSeed
+
+							if Ok and Flight and type(Seed) == "number" then
+								-- capped, a shot at the far end of its range is a few seconds
+								local Wait = math.min(Flight - (workspace:GetServerTimeNow() - Seed), 6)
+								if Wait > 0.005 then
+									task.wait(Wait)
+								end
+							end
+						end
+
+						return RealPackets:Encode(Name, Arguments, ...)
+					end,
+				}, {
+					__index = RealPackets,
+				})
+
+				debug.setupvalue(CastLocalBullet, PacketsIndex, PacketStandIn)
+				Base.OnCleanup(function()
+					pcall(debug.setupvalue, CastLocalBullet, PacketsIndex, RealPackets)
+				end)
+			else
+				warn("[Citadelle] instant hit: could not hold back hits to match travel time (Packets or Globals not found in castLocalBullet)")
+			end
 		else
 			warn("[Citadelle] instant hit: could not find castLocalBullet's RunService in Bullets.Fire")
 		end
 	end
+
+	-- camera aim leads its target the same way silent aim does, and lands the same: with instant hit the bullet is there
+	-- on the next frame, so neither leads
+	Game.InstantHitActive = function()
+		return InstantHit and States["Combat/Guns/InstantHit"].Value
+	end
+
+	Base.OnCleanup(function()
+		Game.InstantHitActive = nil
+	end)
 
 	--// Wallbang
 	-- The game's bullet cast (Raycasting.BulletCastLight) passes through every part tagged "Bullets Penetrate", which
@@ -351,73 +464,103 @@ return function(self)
 		task.delay(Lifetime, Release, Parts)
 	end
 
-	--// Prediction
-	-- how far the target will have moved after T seconds. Running is a straight line at the measured speed. Up and down
-	-- is not: a jumping target is pulled back by gravity and stops when it lands, and one standing on the ground is
-	-- not moving up or down at all (stairs and slopes only make the measured speed jitter), so extending the measured
-	-- vertical speed in a straight line is what overshoots people who run and jump.
-	local function GetLead(Target, Class)
-		local Velocity = Motion.GetVelocity(Target)
-		local Root = Target:FindFirstChild("HumanoidRootPart")
-		local Flat = Vector3.new(Velocity.X, 0, Velocity.Z)
-
-		if not Root then
-			return function(Time)
-				return Velocity * Time
-			end
-		end
-
-		local Params = RaycastParams.new()
-		Params.FilterType = Enum.RaycastFilterType.Exclude
-		Params.FilterDescendantsInstances = {
-			Target,
-			Class.Instance,
-			workspace:FindFirstChild("Effects"),
+	--// Manipulation
+	-- Silent aim from a little beside, or above, where the shot would start, when something is in the way from there but
+	-- not from the new point. The new point must itself be reachable in a straight line from your body, so the shot never
+	-- starts inside or behind the thing you are next to. The server is told that origin; how far from you it accepts one
+	-- is its own rule.
+	local function Clear(From, To)
+		local Ignore = {
 			workspace:FindFirstChild("Characters"),
 			workspace:FindFirstChild("Zombies"),
+			workspace:FindFirstChild("Effects"),
 		}
+		local Params = RaycastParams.new()
+		Params.FilterType = Enum.RaycastFilterType.Exclude
 
-		local Ground = workspace:Raycast(Root.Position, Vector3.new(0, -300, 0), Params)
-		local Height = if Ground then Root.Position.Y - Ground.Position.Y else math.huge
+		-- glass, leaves and the other things bullets go through do not count
+		for _ = 1, 6 do
+			Params.FilterDescendantsInstances = Ignore
+			local Hit = workspace:Raycast(From, To - From, Params)
 
-		-- a standing root part is about 3 studs above the floor
-		if Height < 4.5 and Velocity.Y < 20 then
-			return function(Time)
-				return Flat * Time
+			if not Hit then
+				return true
+			end
+			if not Raycasting.bulletCastLightFilter(Hit.Instance, true) then
+				return false
+			end
+			table.insert(Ignore, Hit.Instance)
+		end
+
+		return false
+	end
+
+	local function Manipulate(Character, Origin, Goal)
+		if Clear(Origin, Goal) then
+			return nil
+		end
+
+		local Root = type(Character) == "table" and Character.RootPart
+		if not Root then
+			return nil
+		end
+
+		local Forward = (Goal - Origin).Unit
+		local Right = Forward:Cross(Vector3.yAxis)
+		if Right.Magnitude < 1e-3 then
+			return nil
+		end
+		Right = Right.Unit
+
+		local Most = States["Combat/Guns/ManipulationRange"].Value
+
+		for Distance = 1.5, Most, 1.5 do
+			for _, Side in { Right, -Right, Vector3.yAxis } do
+				local Point = Origin + Side * Distance
+
+				if Clear(Root.Position, Point) and Clear(Point, Goal) then
+					return Point
+				end
 			end
 		end
 
-		local Pull = workspace.Gravity
-		local Floor = if Ground then -(Height - 3) else -math.huge
-
-		return function(Time)
-			local Rise = Velocity.Y * Time - 0.5 * Pull * Time ^ 2
-			return Flat * Time + Vector3.new(0, math.max(Rise, Floor), 0)
-		end
+		return nil
 	end
 
 	-- silent aim: moves Arguments[5] (the aim direction) onto the target
 	local function Redirect(Arguments)
 		-- Arguments[1] is your Character: Zooming is the scope, AimingInput the aim button (Cameras/Character.lua)
 		local Character = Arguments[1]
-		if States["Combat/Shots/AimOnly"].Value
-			and not (type(Character) == "table" and (Character.Zooming == true or Character.AimingInput == true))
-		then
-			return
-		end
 
-		if States["Combat/Selection/Target"].Value == "Hit Chance" then
-			local Range = States["Combat/Selection/Chance"].Value
-			local Chance = Range[1] + math.random() * (Range[2] - Range[1])
+		-- the ragebot picks its own target (Features/Combat/Ragebot.luau) and every shot goes to it: no aim key, no chance
+		-- roll, no minimum range
+		local Rage = States["Combat/Rage/Enabled"].Value and Game.Rage
 
-			if math.random() * 100 >= Chance then
+		if not Rage then
+			if States["Combat/Shots/AimOnly"].Value
+				and not (type(Character) == "table" and (Character.Zooming == true or Character.AimingInput == true))
+			then
 				return
+			end
+
+			if States["Combat/Selection/Target"].Value == "Hit Chance" then
+				local Range = States["Combat/Selection/Chance"].Value
+				local Chance = Range[1] + math.random() * (Range[2] - Range[1])
+
+				if math.random() * 100 >= Chance then
+					return
+				end
 			end
 		end
 
-		local Target, Part = Game.GetTarget(true)
+		local Target, Part
+		if Rage then
+			Target, Part = Rage.Select(true)
+		else
+			Target, Part = Game.GetTarget(true)
+		end
 
-		if not Target then
+		if not Target or not Part then
 			return
 		end
 
@@ -425,9 +568,16 @@ return function(self)
 		local Goal = Part.Position
 
 		-- closer than Minimum Range the shot is left where you aimed it
-		if (Goal - Origin).Magnitude < States["Combat/Shots/MinRange"].Value then
+		if not Rage and (Goal - Origin).Magnitude < States["Combat/Shots/MinRange"].Value then
 			return
 		end
+		if States["Combat/Guns/Manipulation"].Value then
+			local Ok, Point = pcall(Manipulate, Character, Origin, Goal)
+			if Ok and Point then
+				Origin, Arguments[4] = Point, Point
+			end
+		end
+
 		local Direction = (Goal - Origin).Unit
 
 		-- the bullet is not instant: it takes time to arrive, drops under gravity and the target keeps moving,
@@ -440,7 +590,7 @@ return function(self)
 		if Predict or Drop then
 			-- with instant hit the bullet lands on the next frame, so the target has no time to move
 			local Instant = InstantHit and States["Combat/Guns/InstantHit"].Value
-			local Lead = if Predict and not Instant then GetLead(Target, Arguments[1]) else nil
+			local Lead = if Predict and not Instant then Game.GetLead(Target, type(Arguments[1]) == "table" and Arguments[1].Instance or nil) else nil
 			local Gravity = if Drop then Vector3.new(0, Globals.ProjectileGravity, 0) else Vector3.zero
 
 			Direction = Ballistics.Solve(Origin, Goal, Lead, Speed, Gravity) or Direction
@@ -456,7 +606,8 @@ return function(self)
 		-- there can be hundreds of them, and this runs every frame.
 		Tracker.Connection(RunService.Heartbeat:Connect(function()
 			if not (States["Combat/Silent/Enabled"].Value or States["Combat/Aim/Enabled"].Value
-				or States["Combat/Grenades/ThrowAim"].Value)
+				or States["Combat/Aim/PredictionPoint"].Value
+				or States["Combat/Grenades/ThrowAim"].Value or States["Combat/Rage/Enabled"].Value)
 			then
 				return
 			end
@@ -485,15 +636,46 @@ return function(self)
 
 	do --@ silent aim and always suppressed, both change what the game is given for one shot
 		local Fire
+
+		-- Burst Fire: the same shot again, each with its own round out of the magazine and its own packet, as fireBullet
+		-- does it (Abstracts/ItemInitializers/Firearm). The server has the gun's fire rate and may drop the extra ones.
+		local function Burst(self, Arguments)
+			if not States["Combat/Guns/Burst"].Value then
+				return
+			end
+
+			local Gun = Arguments[3]
+
+			for _ = 2, States["Combat/Guns/BurstShots"].Value do
+				local Loaded = Gun.Attachments and Gun.Attachments.Ammo
+
+				if Gun.FireConfig.InternalMag and (Gun.WorkingAmount or 0) >= 1 then
+					Gun.WorkingAmount -= 1
+				elseif Loaded and Loaded.WorkingAmount >= 1 then
+					Loaded.WorkingAmount -= 1
+				else
+					return
+				end
+
+				NoteShot(Fire(self, table.unpack(Arguments, 1, Arguments.n)), Gun, Arguments[4])
+			end
+		end
+
 		Fire = Hooks.new(Bullets.Fire, function(self, ...)
-			local Silent = States["Combat/Silent/Enabled"].Value
+			local Rage = States["Combat/Rage/Enabled"].Value
+			local Silent = States["Combat/Silent/Enabled"].Value or Rage
 			local Suppress = States["Combat/Guns/Suppressed"].Value
-			local Penetrate = States["Combat/Guns/Wallbang"].Value
+			local Penetrate = States["Combat/Guns/Wallbang"].Value or (Rage and States["Combat/Rage/Wallbang"].Value)
 			local Class = ...
 			local Seated = type(Class) == "table" and typeof(rawget(Class, "Vehicle")) == "Instance"
 
 			if not Silent and not Suppress and not Penetrate and not Seated then
-				return Fire(self, ...)
+				local Seed = Fire(self, ...)
+				local _, _, Gun, Origin = ...
+				NoteShot(Seed, Gun, Origin)
+				Burst(self, table.pack(...))
+
+				return Seed
 			end
 
 			local Arguments = table.pack(...)
@@ -530,6 +712,13 @@ return function(self)
 			end
 
 			local Results = table.pack(pcall(Fire, self, table.unpack(Arguments, 1, Arguments.n)))
+			if Results[1] then
+				NoteShot(Results[2], Arguments[3], Arguments[4])
+				local Ok, Error = pcall(Burst, self, Arguments)
+				if not Ok then
+					warn("[Citadelle] burst fire:", Error)
+				end
+			end
 
 			if Suppress and type(Gun) == "table" then
 				pcall(function()
@@ -553,7 +742,9 @@ return function(self)
 		local Raycasting = Game.Libraries.Raycasting
 		local Cast
 		Cast = Hooks.new(Raycasting.CastWithWhiteList, function(self, Ray, Whitelist)
-			if States["Combat/Guns/AlwaysHead"].Value and type(Whitelist) == "table" then
+			if (States["Combat/Guns/AlwaysHead"].Value or (States["Combat/Rage/Enabled"].Value and States["Combat/Rage/Head"].Value))
+				and type(Whitelist) == "table"
+			then
 				local Head = Whitelist[1]
 
 				if typeof(Head) == "Instance" and Head.Name == "Head" and Head:IsA("BasePart") then
@@ -652,7 +843,34 @@ return function(self)
 
 	do --@ no recoil
 		local RunAction
+		-- these actions are only touched on your own character's animator, everyone else's play as the game has them
+		local function IsOwn(Animator)
+			local Current = Game.Classes.Players.get()
+			local Character = Current and Current.Character
+			return Character ~= nil and Character.Animator == Animator
+		end
+
+		-- action name -> the flag that stops it. Stagger and Fall Impact are what the game reads back (it looks for the
+		-- animation playing) to zero your speed and refuse jumping and shooting, so not playing them is not being
+		-- stunned. Flinch is the jolt of your body and arms when you are hit.
+		local Blocked = {
+			Stagger = "Misc/Actions/NoStagger",
+			["Fall Impact"] = "Misc/Actions/NoFallStun",
+			Flinch = "Misc/Actions/NoFlinch",
+		}
+
 		RunAction = Hooks.new(Animators.RunAction, function(self, Action, ...)
+			local Flag = Blocked[Action]
+			if Flag and States[Flag].Value and IsOwn(self) then
+				return
+			end
+
+			-- the consume animation's second argument is its speed, and the item is used up when the animation ends
+			if Action == "Play Consume Animation" and States["Misc/Actions/FastUse"].Value and IsOwn(self) then
+				local Name, Speed = ...
+				return RunAction(self, Action, Name, (Speed or 1) * States["Misc/Actions/FastUseSpeed"].Value)
+			end
+
 			if Action == "FireImpulse" then
 				if States["Combat/Guns/NoRecoil"].Value then
 					return RunAction(self, Action, Vector2.zero, 0, 0, 0, 0)
@@ -736,6 +954,15 @@ return function(self)
 					Arguments.LookDirection = Vector3.new(Look.X * Cos + Look.Z * Sin, Look.Y, Look.Z * Cos - Look.X * Sin)
 				end
 
+				if Game.AntiAim and typeof(Arguments.LookDirection) == "Vector3" then
+					Arguments.LookDirection = Game.AntiAim(Arguments.LookDirection)
+				end
+
+				-- Aim While Sprinting keeps RunningInput off so the zoom stays, the speed is still a sprint's
+				if Game.SprintReport and Game.SprintReport() then
+					Arguments.RunningInput = true
+				end
+
 				-- while spectating the view is drawn over the game's camera, so report what the game had there
 				local Real = Game.RealView
 				if Real then
@@ -745,6 +972,11 @@ return function(self)
 					-- the zoom narrows the field of view while the frame is drawn, the game's own is what it had
 					Arguments.FieldOfView = Game.ZoomReal
 				end
+			end
+
+			-- the bloom the shot was sent with is the speed it was fired at, which the server turns back into spread
+			if Name == "BulletFired" and type(Arguments) == "table" and States["Combat/Guns/NoSpread"].Value then
+				Arguments.MoveBloom = 0
 			end
 
 			-- A shot on a head the hitbox expander enlarged is reported relative to that head, so the point it lands on can

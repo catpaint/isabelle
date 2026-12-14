@@ -6,6 +6,7 @@ local States = Base.Flags
 
 local NearPlane = 0.1
 local MaxTracers = 40
+local MaxObjects = 600 -- lines and circles on screen at once, the oldest tracers go first when it is passed
 
 local DashLength, DashGap = 3, 2 -- studs
 local DashLimit = 80
@@ -19,10 +20,31 @@ local Variants = 3
 local StudsPerPixel = 0.5 -- how wide the lightning beam is for each pixel of Thickness
 local TextureAspect = 4 -- the pictures are four times as long as they are tall
 
+-- The picture styles are 3D beams too. Their pictures are 64x256 and run bottom (gun) to top (target). The white ones
+-- take the tracer color, the ones marked Colored have their own.
+local PictureStuds = 0.7 -- how wide a picture beam is for each pixel of Thickness
+local Pictures = {
+	{ Style = "Plasma", Icon = "TracerPlasma", Scroll = 1.5, Flicker = 0.25 },
+	{ Style = "DNA", Icon = "TracerDNA", Scroll = 1 },
+	{ Style = "Chain", Icon = "TracerChain", Scroll = 0.6 },
+	{ Style = "Arrow Stream", Icon = "TracerArrows", Scroll = 1.5 },
+	{ Style = "Hearts", Icon = "TracerHearts", Scroll = 0.8 },
+	{ Style = "Stars", Icon = "TracerStars", Scroll = 0.8, Flicker = 0.15 },
+	{ Style = "Skulls", Icon = "TracerSkulls", Scroll = 0.8 },
+	{ Style = "Frost", Icon = "TracerFrost", Scroll = 0.5 },
+	{ Style = "Matrix", Icon = "TracerMatrix", Scroll = 1.5 },
+	{ Style = "Equalizer", Icon = "TracerEqualizer", Scroll = 1, Flicker = 0.45 },
+	{ Style = "Flame", Icon = "TracerFlame", Scroll = 2, Flicker = 0.3, Colored = true },
+	{ Style = "Galaxy", Icon = "TracerGalaxy", Scroll = 0.4, Colored = true },
+}
+
+-- the styles drawn as 3D beams between two points in the world
+local BeamStyles = { Beam = true, Laser = true, Neon = true, Rainbow = true, Pulse = true }
+
 local White = Color3.new(1, 1, 1)
 
 --@ the points of a lightning bolt drawn with lines: a jagged path that settles back onto the line at both ends
-local function JaggedPoints(From, To)
+local function JaggedPoints(From, To, Segments, Spread)
 	local Direction = To - From
 	local Length = Direction.Magnitude
 
@@ -38,8 +60,8 @@ local function JaggedPoints(From, To)
 	Right = Right.Unit
 	local Up = Right:Cross(Forward)
 
-	local Segments = 8
-	local Spread = math.clamp(Length * 0.02, 0.2, 2)
+	Segments = Segments or 8
+	Spread = Spread or math.clamp(Length * 0.02, 0.2, 2)
 	local Points = { From }
 
 	for Index = 1, Segments - 1 do
@@ -126,6 +148,435 @@ return function(self)
 		table.clear(Tracer.Instances)
 	end
 
+	-- draws a world space segment with one line, hiding it when it is behind the camera
+	local function Place(Camera, Object, From, To, Color, Opacity)
+		local A, B = Project(Camera, From, To)
+
+		if A then
+			Object.From, Object.To = A, B
+			Object.Color, Object.Transparency, Object.Visible = Color, Opacity, true
+		else
+			Object.Visible = false
+		end
+	end
+
+	-- one more line for a tracer, kept in order in Lines so a style can walk them
+	local function AddLine(Tracer, Thickness)
+		local Line = NewLine(Thickness)
+		table.insert(Tracer.Objects, Line)
+		table.insert(Tracer.Lines, Line)
+		return Line
+	end
+
+	-- a path of points drawn with the lines of a tracer, starting after the first Skip lines
+	local function Path(Camera, Tracer, Skip, Points, Color, Opacity)
+		for Index = 1, #Points - 1 do
+			local Line = Tracer.Lines[Skip + Index]
+
+			if Line then
+				Place(Camera, Line, Points[Index], Points[Index + 1], Color, Opacity)
+			end
+		end
+	end
+
+	-- the way across the tracer that is toward the side of the screen, so shapes always face you
+	local function Across(Camera, Tracer)
+		local Right = Camera.CFrame.RightVector
+		local Flat = Right - Tracer.Direction * Right:Dot(Tracer.Direction)
+
+		if Flat.Magnitude < 0.05 then
+			return Tracer.Right
+		end
+
+		return Flat.Unit
+	end
+
+	local function Hide(Lines, First, Last)
+		for Index = First, Last do
+			if Lines[Index] then
+				Lines[Index].Visible = false
+			end
+		end
+	end
+
+	--// Styles
+	-- Each one has Build, which makes what it draws with, and Update, which places it every frame. The older styles
+	-- (Beam, Lightning, Dashed, Comet, Solid) are written out in Spawn and in the render step below.
+	local Styles = {}
+
+	-- one thin bright line that does not taper
+	Styles.Laser = {
+		Build = function(Tracer, Thickness)
+			local Width = Thickness * 0.2
+			Tracer.Glow = NewBeam(Tracer, Width * 2.2, Width * 2.2)
+			Tracer.Core = NewBeam(Tracer, Width * 0.6, Width * 0.6)
+		end,
+		Update = function(Tracer, _, _, Color, Opacity)
+			Tracer.Glow.Color = ColorSequence.new(Color)
+			Tracer.Core.Color = ColorSequence.new(Color:Lerp(White, 0.85))
+			Tracer.Glow.Transparency = NumberSequence.new(1 - Opacity * 0.45)
+			Tracer.Core.Transparency = NumberSequence.new(1 - Opacity)
+		end,
+	}
+
+	-- a wide soft halo around a white hot core
+	Styles.Neon = {
+		Build = function(Tracer, Thickness)
+			Tracer.Halo = NewBeam(Tracer, Thickness * 0.5, Thickness * 0.5)
+			Tracer.Glow = NewBeam(Tracer, Thickness * 0.22, Thickness * 0.22)
+			Tracer.Core = NewBeam(Tracer, Thickness * 0.07, Thickness * 0.07)
+		end,
+		Update = function(Tracer, _, _, Color, Opacity)
+			Tracer.Halo.Color = ColorSequence.new(Color)
+			Tracer.Glow.Color = ColorSequence.new(Color:Lerp(White, 0.3))
+			Tracer.Core.Color = ColorSequence.new(White)
+			Tracer.Halo.Transparency = NumberSequence.new(1 - Opacity * 0.18)
+			Tracer.Glow.Transparency = NumberSequence.new(1 - Opacity * 0.6)
+			Tracer.Core.Transparency = NumberSequence.new(1 - Opacity)
+		end,
+	}
+
+	-- the colors run along it and slide toward the target, it ignores the tracer color
+	Styles.Rainbow = {
+		Build = function(Tracer, Thickness)
+			Tracer.Glow = NewBeam(Tracer, Thickness * 0.3, Thickness * 0.3)
+			Tracer.Core = NewBeam(Tracer, Thickness * 0.1, Thickness * 0.1)
+		end,
+		Update = function(Tracer, _, Age, _, Opacity)
+			local Keys = {}
+
+			for Index = 0, 8 do
+				local Alpha = Index / 8
+				table.insert(Keys, ColorSequenceKeypoint.new(Alpha, Color3.fromHSV((Alpha * 0.7 - Age * 0.6) % 1, 0.85, 1)))
+			end
+
+			Tracer.Glow.Color = ColorSequence.new(Keys)
+			Tracer.Glow.Transparency = NumberSequence.new(1 - Opacity * 0.9)
+			Tracer.Core.Color = ColorSequence.new(White)
+			Tracer.Core.Transparency = NumberSequence.new(1 - Opacity * 0.7)
+		end,
+	}
+
+	-- a faint beam with a bright pulse that runs along it again and again
+	Styles.Pulse = {
+		Build = function(Tracer, Thickness)
+			Tracer.Glow = NewBeam(Tracer, Thickness * 0.3, Thickness * 0.3)
+			Tracer.Speed = States["Combat/Tracers/DashSpeed"].Value
+		end,
+		Update = function(Tracer, _, Age, Color, Opacity)
+			local Where = 0.06 + ((Age * Tracer.Speed / Tracer.Length) % 1) * 0.88
+
+			Tracer.Glow.Color = ColorSequence.new(Color)
+			Tracer.Glow.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1 - Opacity * 0.2),
+				NumberSequenceKeypoint.new(Where - 0.05, 1 - Opacity * 0.2),
+				NumberSequenceKeypoint.new(Where, 1 - Opacity),
+				NumberSequenceKeypoint.new(Where + 0.05, 1 - Opacity * 0.2),
+				NumberSequenceKeypoint.new(1, 1 - Opacity * 0.2),
+			})
+		end,
+	}
+
+	-- one or two strands that spin around the line
+	local function Spiral(Strands)
+		return {
+			Build = function(Tracer, Thickness, Length)
+				Tracer.Count = math.clamp(math.floor(Length), 12, if Strands == 1 then 60 else 36)
+				-- about six points to every turn, so a long shot does not turn into a zigzag
+				Tracer.Pitch = math.max(8, Length / (Tracer.Count / 6))
+				Tracer.Radius = 0.35 + Thickness * 0.12
+				Tracer.Speed = States["Combat/Tracers/DashSpeed"].Value
+
+				for _ = 1, Tracer.Count * Strands do
+					AddLine(Tracer, Thickness)
+				end
+			end,
+			Update = function(Tracer, Camera, Age, Color, Opacity)
+				local Count = Tracer.Count
+
+				for Strand = 1, Strands do
+					local Points = {}
+
+					for Index = 0, Count do
+						local Alpha = Index / Count
+						local Angle = Alpha * Tracer.Length / Tracer.Pitch * math.pi * 2 + Age * Tracer.Speed * 0.02 + (Strand - 1) * math.pi
+						local Spread = math.sqrt(math.sin(Alpha * math.pi)) * Tracer.Radius
+
+						Points[Index + 1] = Tracer.From
+							+ Tracer.Direction * (Tracer.Length * Alpha)
+							+ (Tracer.Right * math.cos(Angle) + Tracer.Up * math.sin(Angle)) * Spread
+					end
+
+					Path(Camera, Tracer, (Strand - 1) * Count, Points, Color, Opacity)
+				end
+			end,
+		}
+	end
+	Styles.Helix = Spiral(1)
+	Styles["Double Helix"] = Spiral(2)
+
+	-- sharp turns from side to side, the same every time
+	Styles.Zigzag = {
+		Build = function(Tracer, Thickness, Length)
+			local Count = math.clamp(math.floor(Length / 4), 6, 30)
+			local Swing = (Tracer.Right + Tracer.Up * 0.4).Unit
+			Tracer.Points = {}
+
+			for Index = 0, Count do
+				local Alpha = Index / Count
+				local Side = if Index % 2 == 0 then 1 else -1
+				Tracer.Points[Index + 1] = Tracer.From + Tracer.Direction * (Length * Alpha) + Swing * Side * math.sqrt(math.sin(Alpha * math.pi)) * 0.8
+			end
+
+			for _ = 1, Count do
+				AddLine(Tracer, Thickness)
+			end
+		end,
+		Update = function(Tracer, Camera, _, Color, Opacity)
+			Path(Camera, Tracer, 0, Tracer.Points, Color, Opacity)
+		end,
+	}
+
+	-- a smooth wave that rolls along it
+	Styles.Wave = {
+		Build = function(Tracer, Thickness, Length)
+			Tracer.Count = math.clamp(math.floor(Length / 2), 10, 50)
+			Tracer.Pitch = math.max(12, Length / (Tracer.Count / 6))
+			Tracer.Speed = States["Combat/Tracers/DashSpeed"].Value
+
+			for _ = 1, Tracer.Count do
+				AddLine(Tracer, Thickness)
+			end
+		end,
+		Update = function(Tracer, Camera, Age, Color, Opacity)
+			local Count, Side = Tracer.Count, Across(Camera, Tracer)
+			local Points = {}
+
+			for Index = 0, Count do
+				local Alpha = Index / Count
+				local Wave = math.sin(Alpha * Tracer.Length / Tracer.Pitch * math.pi * 2 - Age * Tracer.Speed * 0.02)
+
+				Points[Index + 1] = Tracer.From
+					+ Tracer.Direction * (Tracer.Length * Alpha)
+					+ Side * Wave * math.sqrt(math.sin(Alpha * math.pi)) * 0.8
+			end
+
+			Path(Camera, Tracer, 0, Points, Color, Opacity)
+		end,
+	}
+
+	-- thrown in a curve that rises and comes back down onto the spot
+	Styles.Arc = {
+		Build = function(Tracer, Thickness, Length)
+			local Count = math.clamp(math.floor(Length / 3), 10, 40)
+			local Height = math.clamp(Length * 0.1, 1.5, 15)
+			Tracer.Points = {}
+
+			for Index = 0, Count do
+				local Alpha = Index / Count
+				Tracer.Points[Index + 1] = Tracer.From + Tracer.Direction * (Length * Alpha) + Vector3.yAxis * math.sin(Alpha * math.pi) * Height
+			end
+
+			for _ = 1, Count do
+				AddLine(Tracer, Thickness)
+			end
+		end,
+		Update = function(Tracer, Camera, _, Color, Opacity)
+			Path(Camera, Tracer, 0, Tracer.Points, Color, Opacity)
+		end,
+	}
+
+	-- a broken, flickering line that jumps to a new shape many times a second
+	Styles.Glitch = {
+		Build = function(Tracer, Thickness)
+			for _ = 1, 14 do
+				AddLine(Tracer, Thickness)
+			end
+		end,
+		Update = function(Tracer, Camera, Age, Color, Opacity)
+			local Frame = math.floor(Age * 20)
+
+			if Frame ~= Tracer.Frame then
+				Tracer.Frame = Frame
+				Tracer.Points = JaggedPoints(Tracer.From, Tracer.To, 14, math.clamp(Tracer.Length * 0.03, 0.4, 3))
+			end
+
+			-- every few frames it drops out
+			Path(Camera, Tracer, 0, Tracer.Points, Color, Opacity * (if Frame % 5 == 0 then 0.25 else 1))
+		end,
+	}
+
+	-- round dots that march from the gun, spaced out further on a long shot
+	Styles.Dotted = {
+		Build = function(Tracer, Thickness, Length)
+			Tracer.Gap = math.max(3, Length / 55)
+			Tracer.Speed = States["Combat/Tracers/DashSpeed"].Value
+			Tracer.Dots = {}
+
+			for _ = 1, math.min(math.ceil(Length / Tracer.Gap) + 1, 60) do
+				local Dot = Drawing.new("Circle")
+				Dot.Visible = false
+				Dot.Filled = true
+				Dot.NumSides = 12
+				Dot.Radius = Thickness * 0.8 + 0.5
+				table.insert(Tracer.Objects, Dot)
+				table.insert(Tracer.Dots, Dot)
+			end
+		end,
+		Update = function(Tracer, Camera, Age, Color, Opacity)
+			local Phase = (Age * Tracer.Speed) % Tracer.Gap
+
+			for Index, Dot in Tracer.Dots do
+				local Distance = (Index - 2) * Tracer.Gap + Phase
+				local Point = Camera:WorldToViewportPoint(Tracer.From + Tracer.Direction * Distance)
+
+				if Distance >= 0 and Distance <= Tracer.Length and Point.Z > 0 then
+					Dot.Position = Vector2.new(Point.X, Point.Y)
+					Dot.Color, Dot.Transparency, Dot.Visible = Color, Opacity, true
+				else
+					Dot.Visible = false
+				end
+			end
+		end,
+	}
+
+	-- circles around the line that fly away from the gun
+	Styles.Rings = {
+		Build = function(Tracer, Thickness, Length)
+			Tracer.Sides = 8
+			Tracer.Spacing = math.max(6, Length / 9)
+			Tracer.Rings = math.min(math.ceil(Length / Tracer.Spacing) + 1, 10)
+			Tracer.Radius = 0.9 + Thickness * 0.15
+			Tracer.Speed = States["Combat/Tracers/DashSpeed"].Value
+
+			for _ = 1, Tracer.Rings * Tracer.Sides do
+				AddLine(Tracer, math.max(Thickness * 0.6, 1))
+			end
+		end,
+		Update = function(Tracer, Camera, Age, Color, Opacity)
+			local Sides = Tracer.Sides
+			local Phase = (Age * Tracer.Speed) % Tracer.Spacing
+
+			for Ring = 1, Tracer.Rings do
+				local Distance = (Ring - 2) * Tracer.Spacing + Phase
+				local First = (Ring - 1) * Sides
+
+				if Distance >= 0 and Distance <= Tracer.Length then
+					local Center = Tracer.From + Tracer.Direction * Distance
+					local Points = {}
+
+					for Side = 0, Sides do
+						local Angle = Side / Sides * math.pi * 2
+						Points[Side + 1] = Center + (Tracer.Right * math.cos(Angle) + Tracer.Up * math.sin(Angle)) * Tracer.Radius
+					end
+
+					Path(Camera, Tracer, First, Points, Color, Opacity)
+				else
+					Hide(Tracer.Lines, First + 1, First + Sides)
+				end
+			end
+		end,
+	}
+
+	-- arrow heads that point the way it went and fly away from the gun
+	Styles.Chevrons = {
+		Build = function(Tracer, Thickness, Length)
+			Tracer.Spacing = math.max(4, Length / 25)
+			Tracer.Count = math.min(math.ceil(Length / Tracer.Spacing) + 1, 30)
+			Tracer.Size = 0.6 + Thickness * 0.2
+			Tracer.Speed = States["Combat/Tracers/DashSpeed"].Value
+
+			for _ = 1, Tracer.Count * 2 do
+				AddLine(Tracer, Thickness)
+			end
+		end,
+		Update = function(Tracer, Camera, Age, Color, Opacity)
+			local Side = Across(Camera, Tracer)
+			local Phase = (Age * Tracer.Speed) % Tracer.Spacing
+
+			for Index = 1, Tracer.Count do
+				local Distance = (Index - 2) * Tracer.Spacing + Phase
+				local First = Index * 2 - 1
+
+				if Distance >= 0 and Distance <= Tracer.Length then
+					local Tip = Tracer.From + Tracer.Direction * Distance
+					local Back = Tip - Tracer.Direction * Tracer.Size * 1.4
+
+					Place(Camera, Tracer.Lines[First], Back + Side * Tracer.Size, Tip, Color, Opacity)
+					Place(Camera, Tracer.Lines[First + 1], Tip, Back - Side * Tracer.Size, Color, Opacity)
+				else
+					Hide(Tracer.Lines, First, First + 1)
+				end
+			end
+		end,
+	}
+
+	-- a line with rungs across it
+	Styles.Ladder = {
+		Build = function(Tracer, Thickness, Length)
+			Tracer.Spacing = math.max(3, Length / 30)
+			Tracer.Count = math.min(math.floor(Length / Tracer.Spacing), 30)
+			Tracer.Size = 0.5 + Thickness * 0.15
+
+			for _ = 1, Tracer.Count + 1 do
+				AddLine(Tracer, Thickness)
+			end
+		end,
+		Update = function(Tracer, Camera, _, Color, Opacity)
+			local Side = Across(Camera, Tracer)
+
+			Place(Camera, Tracer.Lines[1], Tracer.From, Tracer.To, Color, Opacity)
+
+			for Index = 1, Tracer.Count do
+				local Point = Tracer.From + Tracer.Direction * (Index * Tracer.Spacing)
+				Place(Camera, Tracer.Lines[Index + 1], Point - Side * Tracer.Size, Point + Side * Tracer.Size, Color, Opacity)
+			end
+		end,
+	}
+
+	-- two lines side by side
+	Styles.Twin = {
+		Build = function(Tracer, Thickness)
+			Tracer.Gap = 0.2 + Thickness * 0.07
+			AddLine(Tracer, Thickness)
+			AddLine(Tracer, Thickness)
+		end,
+		Update = function(Tracer, Camera, _, Color, Opacity)
+			local Side = Across(Camera, Tracer) * Tracer.Gap
+
+			Place(Camera, Tracer.Lines[1], Tracer.From + Side, Tracer.To + Side, Color, Opacity)
+			Place(Camera, Tracer.Lines[2], Tracer.From - Side, Tracer.To - Side, Color, Opacity)
+		end,
+	}
+
+	-- a picture repeated along a beam, scrolling from the gun to the target
+	for _, Picture in Pictures do
+		BeamStyles[Picture.Style] = true
+
+		Styles[Picture.Style] = {
+			Build = function(Tracer, Thickness)
+				local Width = Thickness * PictureStuds
+				local Beam = NewBeam(Tracer, Width, Width)
+				Beam.Texture = Base.Icons[Picture.Icon]
+				Beam.TextureMode = Enum.TextureMode.Wrap
+				Beam.TextureLength = Width * TextureAspect
+				-- in pictures a second, 2 at the default Motion Speed before the style's own factor
+				Beam.TextureSpeed = States["Combat/Tracers/DashSpeed"].Value / 250 * Picture.Scroll
+				Tracer.Picture, Tracer.Width = Beam, Width
+			end,
+			Update = function(Tracer, _, Age, Color, Opacity)
+				if Picture.Flicker then
+					local Width = Tracer.Width * (1 + math.noise(Age * 14, Tracer.Born) * Picture.Flicker)
+					Tracer.Picture.Width0, Tracer.Picture.Width1 = Width, Width
+				end
+
+				-- the colored pictures stay as they are unless the shot has its own color (Hit Color)
+				Tracer.Picture.Color = ColorSequence.new(if Picture.Colored then Tracer.Color or White else Color)
+				Tracer.Picture.Transparency = NumberSequence.new(1 - Opacity)
+			end,
+		}
+	end
+
 	local function Spawn(From, To, Hit)
 		local Toggle = States["Combat/Tracers/Enabled"]
 		local Style = States["Combat/Tracers/Style"].Value
@@ -148,16 +599,27 @@ return function(self)
 			Direction = Direction.Unit,
 			Length = Length,
 			Objects = {},
+			Lines = {},
 			Instances = {},
 			Segments = {},
 		}
+
+		-- two directions across the line, for the styles that wind around it
+		local Right = Tracer.Direction:Cross(Vector3.yAxis)
+		if Right.Magnitude < 0.01 then
+			Right = Vector3.xAxis
+		end
+		Tracer.Right = Right.Unit
+		Tracer.Up = Tracer.Right:Cross(Tracer.Direction)
 
 		local HitColor = States["Combat/Tracers/HitColor"]
 		if Hit and HitColor.Value then
 			Tracer.Color, Tracer.Alpha = HitColor.Color.Value, HitColor.Color.Alpha
 		end
 
-		if Style == "Beam" or (Style == "Lightning" and HasTextures) then
+		local Custom = Styles[Style]
+
+		if BeamStyles[Style] or (Style == "Lightning" and HasTextures) then
 			Tracer.Start, Tracer.End = Instance.new("Attachment"), Instance.new("Attachment")
 			Tracer.Start.Parent, Tracer.End.Parent = workspace.Terrain, workspace.Terrain
 			Tracer.Start.WorldPosition, Tracer.End.WorldPosition = From, To
@@ -165,7 +627,9 @@ return function(self)
 			table.insert(Tracer.Instances, Tracer.End)
 		end
 
-		if Style == "Beam" then
+		if Custom then
+			Custom.Build(Tracer, Thickness, Length)
+		elseif Style == "Beam" then
 			-- a colored glow with a bright core, thinner at the gun so it reads as a streak flying away from it
 			local Width = Thickness * 0.3
 			local Taper = States["Combat/Tracers/Taper"].Value
@@ -215,7 +679,15 @@ return function(self)
 		table.insert(Active, Tracer)
 
 		-- keep the number of tracers on screen bounded when firing quickly
-		while #Active > MaxTracers do
+		local function Cost()
+			local Total = 0
+			for _, Other in Active do
+				Total += #Other.Objects
+			end
+			return Total
+		end
+
+		while #Active > MaxTracers or (#Active > 1 and Cost() > MaxObjects) do
 			Remove(table.remove(Active, 1))
 		end
 	end
@@ -241,18 +713,6 @@ return function(self)
 		Spawn(From, Landing, Hit)
 	end))
 
-	-- draws a world space segment with one line, hiding it when it is behind the camera
-	local function Place(Camera, Object, From, To, Color, Opacity)
-		local A, B = Project(Camera, From, To)
-
-		if A then
-			Object.From, Object.To = A, B
-			Object.Color, Object.Transparency, Object.Visible = Color, Opacity, true
-		else
-			Object.Visible = false
-		end
-	end
-
 	Tracker.Connection(RunService.RenderStepped:Connect(function()
 		local Camera = workspace.CurrentCamera
 		local Toggle = States["Combat/Tracers/Enabled"]
@@ -276,7 +736,11 @@ return function(self)
 
 			local Style = Tracer.Style
 
-			if Style == "Beam" then
+			local Custom = Styles[Style]
+
+			if Custom then
+				Custom.Update(Tracer, Camera, Age, Color, Opacity)
+			elseif Style == "Beam" then
 				Tracer.Glow.Color = ColorSequence.new(Color)
 				Tracer.Core.Color = ColorSequence.new(Color:Lerp(White, 0.75))
 				Tracer.Glow.Transparency = NumberSequence.new({

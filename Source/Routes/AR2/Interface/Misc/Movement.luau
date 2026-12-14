@@ -7,6 +7,59 @@ return function(self)
 		Icon = "globe",
 	})
 
+	--@ free cam
+	do
+		local Section = Tab:Section({ Name = "Free Cam", Icon = "cube", Side = 2 })
+
+		Section:Toggle({ Name = "Enabled", Default = false, KeybindName = "Free Cam", Description = "Fly the camera with W A S D, Space and Left Control while your character stays where it is. Shift is faster.", Flag = "Misc/FreeCam/Enabled" })
+		Section:Slider({ Name = "Speed", Min = 10, Max = 200, Default = 50, Suffix = "st/s", Flag = "Misc/FreeCam/Speed" })
+		Section:Slider({ Name = "Shift Multiplier", Min = 1.5, Max = 6, Default = 3, Decimals = 1, Suffix = "x", Flag = "Misc/FreeCam/Boost" })
+		Section:Slider({ Name = "Smoothing", Min = 0, Max = 1, Default = 0.3, Decimals = 2, Flag = "Misc/FreeCam/Smoothing" })
+	end
+
+	--@ sprinting and aiming
+	do
+		local Section = Tab:Section({ Name = "Sprint And Aim", Icon = "target", Side = 1 })
+
+		Section:Toggle({ Name = "Always Sprint", Default = false, KeybindName = "Always Sprint", Description = "Sprints whenever you move, unless you are crouching or aiming.", Warning = true, Flag = "Misc/Actions/AlwaysSprint" })
+		Section:Toggle({ Name = "Shoot While Sprinting", Default = false, Description = "Using a weapon no longer stops your sprint.", Warning = true, Flag = "Misc/Actions/ShootSprint" })
+		Section:Toggle({ Name = "Aim While Sprinting", Default = false, Description = "Aiming keeps sprint speed, if you were sprinting or hold the sprint key. The server may check the speed.", Warning = true, Flag = "Misc/Actions/AimSprint" })
+		Section:Toggle({ Name = "Aim While Jumping", Default = false, Description = "Jumping and falling no longer take you out of aim. The server may notice aiming in the air.", Warning = true, Flag = "Misc/Actions/JumpAim" })
+		Section:Toggle({ Name = "Instant Aim", Default = false, Description = "The gun and the view snap into aim. Applies to a weapon from the moment you hold it with this on.", Flag = "Misc/Actions/InstantAim" })
+	end
+
+	--@ limits
+	do
+		local Section = Tab:Section({ Name = "No Limits", Icon = "gear", Side = 1 })
+
+		Section:Toggle({ Name = "No Stagger", Default = false, Description = "Being staggered no longer stops you.", Warning = true, Flag = "Misc/Actions/NoStagger" })
+		Section:Toggle({ Name = "No Flinch", Default = false, Description = "Your view and arms no longer jolt from hits and nearby shots.", Flag = "Misc/Actions/NoFlinch" })
+		Section:Toggle({ Name = "No Fall Stun", Default = false, Description = "No landing animation, so no stop after a long drop. Fall damage is unchanged.", Warning = true, Flag = "Misc/Actions/NoFallStun" })
+		Section:Toggle({ Name = "No Jump Cooldown", Default = false, Description = "No pause between jumps, also not the longer one in a fight. The server may count them.", Warning = true, Flag = "Misc/Actions/NoJumpCooldown" })
+		Section:Toggle({ Name = "Inventory Move", Default = false, Description = "Walk, sprint and jump with the inventory open. The server may notice movement while a menu is up.", Warning = true, Flag = "Misc/Actions/InventoryMove" })
+		Section:Toggle({ Name = "Instant Vault", Default = false, Description = "Vaults and ledge climbs finish much faster.", Warning = true, Flag = "Misc/Actions/InstantVault" })
+		Section:Toggle({ Name = "Instant Climb", Default = false, Description = "Snaps onto and off ladders. Climbing speed stays the same.", Warning = true, Flag = "Misc/Actions/InstantClimb" })
+		Section:Toggle({ Name = "Use While Falling", Default = false, Description = "Falling no longer cancels reloads and consumables.", Flag = "Misc/Actions/UseFalling" })
+		Section:Toggle({ Name = "No Swim Limits", Default = false, Description = "Water is treated as ground: shoot, aim and use items in it. Others see you walk, and the server may refuse.", Warning = true, Flag = "Misc/Actions/NoSwim" })
+		local Fast = Section:Toggle({ Name = "Fast Use", Default = false, Description = "Food, drinks and medical items finish sooner. The server may refuse one used too fast, so start low.", Flag = "Misc/Actions/FastUse" })
+		Section:Slider({ Name = "Use Speed", Min = 1.1, Max = 4, Default = 1.5, Decimals = 1, Suffix = "x", Flag = "Misc/Actions/FastUseSpeed", DependsOn = Fast })
+	end
+
+	--@ more likely to be noticed
+	do
+		local Section = Tab:Section({ Name = "Risky", Icon = "bomb", Side = 2, Description = "More likely to be noticed by the server than the rest" })
+
+		local Spider = Section:Toggle({ Name = "Spider", Default = false, KeybindName = "Spider", Description = "Hold forwards against a wall to climb it.", Warning = true, Flag = "Misc/Spider/Enabled" })
+		Section:Slider({ Name = "Climb Speed", Min = 6, Max = 30, Default = 14, Suffix = "st/s", Flag = "Misc/Spider/Speed", DependsOn = Spider })
+
+		local AntiAim = Section:Toggle({ Name = "Anti Aim", Default = false, KeybindName = "Anti Aim", Description = "Others see you facing another way than you look. Only what your client reports changes.", Warning = true, Flag = "Misc/AntiAim/Enabled" })
+		Section:Dropdown({ Name = "Yaw", Options = { "Off", "Backwards", "Left", "Right", "Jitter" }, Default = "Backwards", Flag = "Misc/AntiAim/Yaw", DependsOn = AntiAim })
+		Section:Dropdown({ Name = "Pitch", Options = { "Off", "Up", "Down" }, Default = "Off", Flag = "Misc/AntiAim/Pitch", DependsOn = AntiAim })
+
+		local Lag = Section:Toggle({ Name = "Fake Lag", Default = false, KeybindName = "Fake Lag", Description = "Your position is held back and sent in jumps. Needs an executor with sethiddenproperty.", Warning = true, Flag = "Misc/FakeLag/Enabled" })
+		Section:Slider({ Name = "Hold Time", Min = 50, Max = 1000, Default = 300, Suffix = "ms", Flag = "Misc/FakeLag/Time", DependsOn = Lag })
+	end
+
 	--@ spectate
 	do
 		local Section = Tab:Section({ Name = "Spectate", Icon = "user", Side = 2 })
@@ -51,73 +104,6 @@ return function(self)
 		})
 	end
 
-	--@ float
-	do
-		local Section = Tab:Section({ Name = "Float", Icon = "globe", Side = 1 })
-
-		local Float = Section:Toggle({
-			Name = "Float",
-			Default = false,
-			Keybind = false,
-			KeybindName = "Float",
-			Description = "Slowly rises into the sky while on. You can still steer. The server may notice you flying.",
-			Flag = "Misc/Float/Enabled",
-		})
-		Section:Slider({
-			Name = "Rise Speed",
-			Min = 1,
-			Max = 30,
-			Default = 4,
-			Suffix = " st/s",
-			Tooltip = "How fast you go up.",
-			Flag = "Misc/Float/Speed",
-			DependsOn = Float,
-		})
-
-		local SlowFall = Section:Toggle({
-			Name = "Slow Fall",
-			Default = true,
-			Description = "After you turn Float off, you come down gently instead of dropping. Normal falls are not affected.",
-			Flag = "Misc/Float/SlowFall",
-		})
-		Section:Slider({
-			Name = "Fall Speed",
-			Min = 2,
-			Max = 40,
-			Default = 8,
-			Suffix = " st/s",
-			Tooltip = "The fastest you fall while Slow Fall is on.",
-			Flag = "Misc/Float/FallSpeed",
-			DependsOn = SlowFall,
-		})
-
-		Section:Toggle({
-			Name = "Infinite Jump",
-			Default = false,
-			Keybind = false,
-			KeybindName = "Infinite Jump",
-			Description = "Jump again in the air with Space, as often as you like. The server may notice a jump from the air.",
-			Flag = "Misc/InfiniteJump/Enabled",
-		})
-
-		local NoFall = Section:Toggle({
-			Name = "No Fall Damage",
-			Default = false,
-			Description = "Slows every fall down as the ground gets near, so you land at a walking pace. Works only if the server judges the speed you land at, not the height you fell from.",
-			Flag = "Misc/NoFall/Enabled",
-		})
-		Section:Slider({
-			Name = "Landing Speed",
-			Min = 2,
-			Max = 30,
-			Default = 10,
-			Suffix = " st/s",
-			Tooltip = "How fast you hit the ground. A lower number is gentler.",
-			Flag = "Misc/NoFall/Landing",
-			DependsOn = NoFall,
-		})
-	end
-
 	--@ spin bot
 	do
 		local Section = Tab:Section({ Name = "Spin Bot", Icon = "reset", Side = 1 })
@@ -125,9 +111,9 @@ return function(self)
 		local Spin = Section:Toggle({
 			Name = "Spin Bot",
 			Default = false,
-			Keybind = false,
 			KeybindName = "Spin Bot",
 			Description = "Spins your character on the spot, and turns the look direction your client reports. Whether the server shows it to others is its call, and it may notice.",
+			Warning = true,
 			Flag = "Misc/Spin/Enabled",
 		})
 		Section:Slider({
@@ -190,7 +176,7 @@ return function(self)
 			Name = "Teleport To Vehicle",
 			Icon = "globe",
 			Side = 2,
-			Description = "Takes you to a vehicle, next to its driver's seat",
+			Description = "Kills you, then takes you to a vehicle, next to its driver's seat",
 		})
 
 		local Names = {}
@@ -226,28 +212,6 @@ return function(self)
 		end
 
 		Section:Button({
-			Name = "Teleport To Vehicle",
-			Tooltip = "Straight there with the game's own teleport. A jump this far is one the server may refuse.",
-			Callback = function()
-				local Model = Pick()
-				if Model then
-					Game.Teleport.VisitVehicle(Model, true)
-				end
-			end,
-		})
-		Section:Button({
-			Name = "Teleport To Nearest Vehicle",
-			Callback = function()
-				local Model = if Game.Teleport then Game.Teleport.NearestVehicle() else nil
-
-				if Model then
-					Game.Teleport.VisitVehicle(Model, true)
-				else
-					Base.Notify("No vehicles found.", "info")
-				end
-			end,
-		})
-		Section:Button({
 			Name = "Kill And Teleport To Vehicle",
 			Tooltip = "Kills you first, then you spawn at the vehicle. A jump right after a spawn is the one the server does not fight. You lose what you carry.",
 			Callback = function()
@@ -264,7 +228,7 @@ return function(self)
 					Cancel = "Cancel",
 					Callback = function(Accepted)
 						if Accepted and Game.Teleport then
-							Game.Teleport.VisitVehicle(Model, false)
+							Game.Teleport.VisitVehicle(Model)
 						end
 					end,
 				})
@@ -297,6 +261,12 @@ return function(self)
 			Flag = "Misc/FastRespawn/Delay",
 		})
 
+		Section:Toggle({
+			Name = "Auto Fix Loading Screen",
+			Default = true,
+			Description = "If the loading screen stays up after you spawn, clears it. With no character for a few seconds it asks the server to spawn you again, then opens the Play menu.",
+			Flag = "Misc/AutoFixLoading",
+		})
 		Section:Button({
 			Name = "Fix Respawn Screen",
 			Tooltip = "For when you are stuck on the loading screen after dying. Clears it, and if you have no character, opens the Play menu so you can spawn again.",
@@ -311,15 +281,8 @@ return function(self)
 			Name = "Respawn Teleport",
 			Default = false,
 			Description = "After you die and respawn, moves you back to where you died. The server may refuse a jump that far.",
+			Warning = true,
 			Flag = "Misc/Respawn/Enabled",
-		})
-		Section:Button({
-			Name = "Teleport To Death Point",
-			Callback = function()
-				if Game.Teleport then
-					Game.Teleport.Death()
-				end
-			end,
 		})
 		Section:Dropdown({
 			Name = "Kill Method",
@@ -340,6 +303,17 @@ return function(self)
 			DependsOn = "Misc/Kill/Method",
 			DependsValue = "Fall",
 		})
+		Section:Slider({
+			Name = "Fall Speed",
+			Min = 100,
+			Max = 800,
+			Default = 400,
+			Suffix = " st/s",
+			Tooltip = "How fast you are thrown down, and the least speed you keep until you land. Faster kills sooner and in fewer tries, a speed the server will not accept is rubberbanded.",
+			Flag = "Misc/Kill/Speed",
+			DependsOn = "Misc/Kill/Method",
+			DependsValue = "Fall",
+		})
 		Section:Button({
 			Name = "Force Kill",
 			Tooltip = "Throws you far up and lets you fall, trying again when the server puts you back. The game has no way to die on request.",
@@ -347,7 +321,7 @@ return function(self)
 				Base.Window:Dialog({
 					Title = "Force Kill",
 					Text = "You will be thrown into the air and fall, again and again (up to 10 times) until it counts and you die. "
-						.. "You lose what you carry. Turn Float off first, and get out of any vehicle.",
+						.. "You lose what you carry. Get out of any vehicle first.",
 					Confirm = "Kill Me",
 					Cancel = "Cancel",
 					Callback = function(Accepted)

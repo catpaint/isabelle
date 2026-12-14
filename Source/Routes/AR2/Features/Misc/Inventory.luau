@@ -3,6 +3,7 @@ local RunService = game:GetService("RunService")
 local CollectionService = game:GetService("CollectionService")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
+local Hooks = require("@core/Hooks")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
@@ -125,6 +126,77 @@ return function(self)
 		end
 	end)
 
+	--@ instant interact in the inventory
+	-- Searching a container from the inventory's list is not the prompt: Interface/MainMenuClasses/InventoryClasses/Vicinity
+	-- makes a card for it, takes how long to hold from the interactable's first action (read once, when the card is made,
+	-- so a card that was already there keeps its old time), sends the "Search" request when the card is pressed, and
+	-- cancels it when the button is let go (or the mouse leaves the card) before that time is up. The prompt's hold time
+	-- is already zeroed by the inputPrompt hook (Hooks.luau), so here a press starts the search with no time left to
+	-- hold, whatever the card was made with, and letting go no longer cancels it. The search itself is run by the server
+	-- from the request, this cannot make it shorter. Auto Search presses the cards for you, one at a time.
+	-- Vicinity is a module of its own, not one of the Framework's, so it is found among the loaded modules.
+	local function FindVicinity()
+		local Ok, Modules = pcall(function()
+			return getloadedmodules()
+		end)
+
+		if Ok and type(Modules) == "table" then
+			for _, Module in Modules do
+				if Module.Name == "Vicinity" then
+					local Loaded, Result = pcall(require, Module)
+
+					if Loaded and type(Result) == "table" and type(rawget(Result, "Hold")) == "function" then
+						return Result
+					end
+				end
+			end
+		end
+
+		return nil
+	end
+
+	local Vicinity = FindVicinity()
+
+	if Vicinity and type(rawget(Vicinity, "LetGo")) == "function" and type(rawget(Vicinity, "Scan")) == "function" then
+		local Hold, LetGo, Scan
+
+		Hold = Hooks.new(Vicinity.Hold, function(Class, Searching)
+			if States["Misc/InstantUse"].Value and type(Searching) == "table" then
+				Searching.Seconds = 0
+			end
+
+			return Hold(Class, Searching)
+		end).Reference
+
+		LetGo = Hooks.new(Vicinity.LetGo, function(Class, ...)
+			local Searching = Class.Searching
+
+			-- a search that is still wanted keeps going, one for a container that has left the list is cancelled as usual
+			if States["Misc/InstantUse"].Value and type(Searching) == "table" and Class.Entries[Searching.Id] == Searching then
+				return
+			end
+
+			return LetGo(Class, ...)
+		end).Reference
+
+		Scan = Hooks.new(Vicinity.Scan, function(Class, ...)
+			local Results = table.pack(Scan(Class, ...))
+
+			if States["Misc/InstantUse"].Value and States["Misc/Interact/AutoSearch"].Value and not Class.Searching then
+				for _, Entry in Class.Entries do
+					if Entry.State == "Search" and not Entry.Locked and Entry.Card then
+						pcall(Class.Hold, Class, Entry)
+						break
+					end
+				end
+			end
+
+			return table.unpack(Results, 1, Results.n)
+		end).Reference
+	else
+		warn("[Citadelle] instant interact: could not find the inventory's search list (getloadedmodules or the Vicinity module)")
+	end
+
 	--@ no inventory blur
 	-- The inventory is a tab of the main menu. The menu sets this blur's Size once when the client is ready and turns
 	-- it on and off with the menu every frame, so the size is saved here and put back when the toggle is turned off.
@@ -228,6 +300,260 @@ return function(self)
 						break
 					end
 				end
+			end
+		end
+	end)
+
+	--@ auto loot
+	-- Takes things from what the game lists next to your inventory: the ground (Inventory.GroundContainer) and any
+	-- container that has been searched (those not carried). It asks for one item at a time with the game's own requests,
+	-- the ones the item menu sends (Interface/MainMenuClasses/InventoryClasses/ItemMenu): "Equip" {item} to put it in its
+	-- slot, swapping what is there, and "Pickup" {item, where it lies} to take it. The server decides each one. Searching
+	-- containers is left to Auto Search.
+	local Refused = {} -- item id -> when it may be asked for again
+
+	-- how good a gun is, by the number picked. Damage and fire rate are on the item's FireConfig (rounds a minute)
+	local function Score(Gun, By)
+		local Config = Gun.FireConfig
+		if not Config then
+			return 0
+		end
+
+		if By == "Muzzle Velocity" then
+			return tonumber(Config.MuzzleVelocity) or 0
+		end
+
+		local Damage = (tonumber(Config.Damage) or 0) * (tonumber(Config.PelletCount) or 1)
+		if By == "Damage Per Shot" then
+			return Damage
+		end
+
+		local Rate = Config.AutoFireRate or Config.SemiFireRate or Config.BurstFireRate or Config.FireRate
+		return Damage * (tonumber(Rate) or 0) / 60
+	end
+
+	local function Fits(Gun, Item)
+		if not Gun.FireConfig or Item.Caliber ~= Gun.Caliber then
+			return false
+		end
+
+		if Gun.FireConfig.InternalMag then
+			return Item.Type == "Ammo" and Item.SubType ~= "Magazine"
+		end
+
+		return Item.SubType == "Magazine" and type(Gun.MagazineTypes) == "table" and table.find(Gun.MagazineTypes, Item.Name) ~= nil
+	end
+
+	local function Restores(Item, Stat)
+		local Value = Item.UseValue and Item.UseValue[Stat]
+		local Restore = Item.UseRestore and Item.UseRestore[Stat]
+
+		return (type(Value) == "number" and Value or 0) + (type(Restore) == "table" and tonumber(Restore.Amount) or 0) > 0
+	end
+
+	-- what you have: worn and slotted items, and everything in what you carry
+	local function Owned(Inventory)
+		local Guns, Stored = {}, {}
+
+		local function Worn(Item)
+			if type(Item) == "table" and Item.Type == "Firearm" then
+				table.insert(Guns, Item)
+			end
+		end
+
+		for _, Value in Inventory.Equipment do
+			if type(Value) ~= "table" then
+				continue
+			end
+
+			local List = rawget(Value, "Items")
+			if type(List) == "table" then
+				for _, Item in List do
+					Worn(Item)
+				end
+			else
+				Worn(Value)
+			end
+		end
+
+		for _, Item in Inventory.Utilities do
+			table.insert(Stored, Item)
+		end
+
+		for _, Container in Inventory.Containers do
+			if Container.IsCarried then
+				for _, Item in Container.Occupants do
+					table.insert(Stored, Item)
+				end
+			end
+		end
+
+		return Guns, Stored
+	end
+
+	local function Count(List, Test)
+		local Total = 0
+		for _, Item in List do
+			if Test(Item) then
+				Total += 1
+			end
+		end
+		return Total
+	end
+
+	-- the request that takes this item, when it is wanted: "Equip", "Pickup" or nothing
+	local function Wanted(Inventory, Item, Guns, Stored)
+		if Item.Type == "Firearm" then
+			local Slot = Item.EquipSlot
+			local Current = Slot and Inventory.Equipment[Slot]
+
+			if Slot and not Inventory:IsEquipped(Slot) then
+				return "Equip"
+			end
+
+			if States["Misc/Loot/Upgrade"].Value and type(Current) == "table" and not rawget(Current, "Items") then
+				local By = States["Misc/Loot/RankBy"].Value
+				-- clearly better only, so two near equal guns are not swapped back and forth
+				if Score(Item, By) > Score(Current, By) * 1.1 then
+					return "Equip"
+				end
+			end
+
+			if Count(Stored, function(Other) return Other.Type == "Firearm" end) < States["Misc/Loot/SpareGuns"].Value then
+				return "Pickup"
+			end
+
+			return nil
+		end
+
+		for _, Gun in Guns do
+			if Fits(Gun, Item) then
+				if Gun.FireConfig.InternalMag then
+					local Rounds = 0
+					for _, Other in Stored do
+						if Fits(Gun, Other) then
+							Rounds += tonumber(Other.Amount) or 0
+						end
+					end
+
+					return if Rounds < States["Misc/Loot/Rounds"].Value then "Pickup" else nil
+				end
+
+				local Mags = Count(Stored, function(Other) return Fits(Gun, Other) and (tonumber(Other.Amount) or 0) > 0 end)
+				return if Mags < States["Misc/Loot/Mags"].Value and (tonumber(Item.Amount) or 0) > 0 then "Pickup" else nil
+			end
+
+			-- loose rounds of the caliber, to fill magazines with
+			if Item.Type == "Ammo" and Item.SubType ~= "Magazine" and Item.Caliber == Gun.Caliber then
+				local Rounds = 0
+				for _, Other in Stored do
+					if Other.Type == "Ammo" and Other.SubType ~= "Magazine" and Other.Caliber == Gun.Caliber then
+						Rounds += tonumber(Other.Amount) or 0
+					end
+				end
+
+				return if Rounds < States["Misc/Loot/Rounds"].Value then "Pickup" else nil
+			end
+		end
+
+		if Item.Type == "Ammo" then
+			return nil
+		end
+
+		if Item.ConsumeConfig then
+			local function Under(Flag, Test)
+				return if Count(Stored, Test) < States[Flag].Value then "Pickup" else nil
+			end
+
+			if Item.Type == "Medical" then
+				return Under("Misc/Loot/Meds", function(Other) return Other.Type == "Medical" end)
+			end
+
+			for Flag, Stat in { ["Misc/Loot/Food"] = "Energy", ["Misc/Loot/Drinks"] = "Hydration" } do
+				if Restores(Item, Stat) then
+					return Under(Flag, function(Other) return Other.ConsumeConfig ~= nil and Restores(Other, Stat) end)
+				end
+			end
+
+			return nil
+		end
+
+		if not States["Misc/Loot/Gear"].Value then
+			return nil
+		end
+
+		-- clothing and bags into empty slots
+		if Item.EquipSlot and not Inventory:IsEquipped(Item.EquipSlot) then
+			return "Equip"
+		end
+
+		-- gear with a perk (flashlight, binoculars, map and the like) into a free utility slot
+		if Item.CanSlotAsUtility and not Item.AutoSlottingBlocked
+			and Count(Stored, function(Other) return Other.Name == Item.Name end) == 0
+			and Inventory:ItemPickupCheck(Item)
+		then
+			return "Pickup"
+		end
+
+		return nil
+	end
+
+	local function LootOnce()
+		local Character, Inventory = GetInventory()
+
+		if not Character or not Inventory or Character.UsingItem ~= false
+			or not Character.Health or Character.Health:Get() <= 0
+		then
+			return
+		end
+
+		local Guns, Stored = Owned(Inventory)
+		local Now = os.clock()
+
+		for _, Container in Inventory.Containers do
+			if Container.IsCarried or (Container == Inventory.GroundContainer and not States["Misc/Loot/Ground"].Value) then
+				continue
+			end
+
+			for _, Item in Container.Occupants do
+				if Item.Destroyed or Now < (Refused[Item.Id] or 0) then
+					continue
+				end
+
+				local Verb = Wanted(Inventory, Item, Guns, Stored)
+				if not Verb or (Verb == "Pickup" and not Inventory:ItemPickupCheck(Item)) then
+					continue
+				end
+
+				-- whatever the answer, not asked again for a while: a swap that failed would be asked for forever
+				Refused[Item.Id] = Now + 15
+
+				if Verb == "Equip" then
+					Inventory:RequestAndWait("Equip", Item.Id)
+				else
+					Inventory:RequestAndWait("Pickup", Item.Id, Container.Id)
+				end
+
+				return true
+			end
+		end
+	end
+
+	Tracker.NewThread(function()
+		while true do
+			task.wait(0.25)
+
+			if not States["Misc/Loot/Enabled"].Value then
+				table.clear(Refused)
+				continue
+			end
+
+			local Ok, Took = pcall(LootOnce)
+			if not Ok then
+				warn("[Citadelle] auto loot: " .. tostring(Took))
+				task.wait(5)
+			elseif Took then
+				task.wait(States["Misc/Loot/Delay"].Value)
 			end
 		end
 	end)
