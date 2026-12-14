@@ -3127,7 +3127,7 @@ function Section:PlayerList(options)
 	-- Widths for one line of buttons: each gets its text's natural width plus padding, and the
 	-- spare room is shared evenly. Nil when the text can't fit even with tight padding.
 	local function lineWidths(line, room)
-		for _, pad in { 16, 8 } do
+		for _, pad in { 16, 14 } do
 			local need = gap * (#line - 1)
 			for _, entry in line do need += entry.Natural + pad end
 			if need <= room then
@@ -3151,7 +3151,7 @@ function Section:PlayerList(options)
 		-- element (and whatever sits under it) keeps its size.
 		local lines, line, used = {}, {}, 0
 		for _, entry in buttons do
-			local width = entry.Natural + 8
+			local width = entry.Natural + 14
 			if #line > 0 and used + gap + width > total then
 				table.insert(lines, line)
 				line, used = {}, 0
@@ -3206,6 +3206,7 @@ function Section:PlayerList(options)
 		local handleX = textX + nameW + 6
 		row.Handle.Position = Offset(handleX, row.HandleY)
 		row.Handle.Size = Offset(math.max(width - reserve - handleX, 0), rowH)
+		row.Handle.Visible = width - reserve - handleX >= 40
 	end
 
 	local function paintRow(row, animated)
@@ -3838,6 +3839,753 @@ end
 -- Tab
 -------------------------------------------------------------------------------
 
+-------------------------------------------------------------------------------
+-- ESP preview
+-------------------------------------------------------------------------------
+
+-- The character drawn in the preview: a copy of your own, stood straight, or a plain blocky one when there is none.
+-- A rig is { Model, Limbs = { Name = { CFrame, Size } }, Joints = { Name = Vector3 } }, around a root at the origin
+-- that faces -Z.
+local PreviewRig = {}
+
+-- each R15 limb: the limb it hangs from, the rig attachment the two share, and what the skeleton calls that joint
+PreviewRig.Chain = {
+	{ "LowerTorso", "HumanoidRootPart", "RootRigAttachment" },
+	{ "UpperTorso", "LowerTorso", "WaistRigAttachment", "Waist" },
+	{ "Head", "UpperTorso", "NeckRigAttachment", "Neck" },
+	{ "LeftUpperArm", "UpperTorso", "LeftShoulderRigAttachment", "LeftShoulder" },
+	{ "LeftLowerArm", "LeftUpperArm", "LeftElbowRigAttachment", "LeftElbow" },
+	{ "LeftHand", "LeftLowerArm", "LeftWristRigAttachment", "LeftWrist" },
+	{ "RightUpperArm", "UpperTorso", "RightShoulderRigAttachment", "RightShoulder" },
+	{ "RightLowerArm", "RightUpperArm", "RightElbowRigAttachment", "RightElbow" },
+	{ "RightHand", "RightLowerArm", "RightWristRigAttachment", "RightWrist" },
+	{ "LeftUpperLeg", "LowerTorso", "LeftHipRigAttachment", "LeftHip" },
+	{ "LeftLowerLeg", "LeftUpperLeg", "LeftKneeRigAttachment", "LeftKnee" },
+	{ "LeftFoot", "LeftLowerLeg", "LeftAnkleRigAttachment", "LeftAnkle" },
+	{ "RightUpperLeg", "LowerTorso", "RightHipRigAttachment", "RightHip" },
+	{ "RightLowerLeg", "RightUpperLeg", "RightKneeRigAttachment", "RightKnee" },
+	{ "RightFoot", "RightLowerLeg", "RightAnkleRigAttachment", "RightAnkle" },
+}
+
+-- what a copied part is not taken with
+PreviewRig.Strip = {
+	"BasePart", "JointInstance", "WeldConstraint", "LuaSourceContainer", "Sound", "ParticleEmitter", "Beam", "Trail",
+	"LayerCollector", "Light", "ProximityPrompt",
+}
+
+-- A still copy of one part, put where the preview wants it. The original is only read.
+function PreviewRig.Copy(part, cframe)
+	local ok, copy = pcall(part.Clone, part)
+	if not ok or not copy then return nil end
+	for _, child in copy:GetDescendants() do
+		for _, class in PreviewRig.Strip do
+			if child:IsA(class) then
+				child:Destroy()
+				break
+			end
+		end
+	end
+	-- the game finds things by their tags, a copy must not turn up as one of its own
+	pcall(function()
+		local tags = game:GetService("CollectionService")
+		local all = copy:GetDescendants()
+		table.insert(all, copy)
+		for _, inst in all do
+			for _, tag in tags:GetTags(inst) do tags:RemoveTag(inst, tag) end
+		end
+	end)
+	copy.Anchored = true
+	copy.CFrame = cframe
+	return copy
+end
+
+-- Your character with its clothes and gear. The limbs are stood straight from the rig attachments, as the game's
+-- animations move the joints themselves, and what is worn stays where it is on the limb it is fixed to. What is held
+-- is left out. Returns nil for a character that is not whole.
+function PreviewRig.FromCharacter(character)
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root then return nil end
+
+	local real, posed, joints = { HumanoidRootPart = root }, { HumanoidRootPart = CFrame.new() }, {}
+	for _, link in PreviewRig.Chain do
+		local name, parentName, attachment, joint = link[1], link[2], link[3], link[4]
+		local part, parent = character:FindFirstChild(name), real[parentName]
+		if not (part and part:IsA("BasePart") and parent) then return nil end
+
+		local from, to = parent:FindFirstChild(attachment), part:FindFirstChild(attachment)
+		local own, there
+		if from and to then
+			own, there = to.CFrame, from.CFrame
+		else
+			local motor = part:FindFirstChildOfClass("Motor6D")
+			if not motor then return nil end
+			own, there = motor.C1, motor.C0
+		end
+		posed[name] = posed[parentName] * there * own:Inverse()
+		real[name] = part
+		if joint then joints[joint] = (posed[name] * own).Position end
+	end
+
+	-- which limb every other part is fixed to, followed through the welds from the limbs outwards
+	local links = {}
+	local others = {}
+	local equipped = character:FindFirstChild("Equipped")
+	for _, inst in character:GetDescendants() do
+		if inst:IsA("JointInstance") or inst:IsA("WeldConstraint") then
+			local a, b = inst.Part0, inst.Part1
+			if a and b then
+				links[a], links[b] = links[a] or {}, links[b] or {}
+				table.insert(links[a], b)
+				table.insert(links[b], a)
+			end
+		elseif inst:IsA("BasePart") and not (equipped and inst:IsDescendantOf(equipped)) then
+			table.insert(others, inst)
+		end
+	end
+
+	local owner, queue = {}, {}
+	for name, part in real do
+		owner[part] = name
+		table.insert(queue, part)
+	end
+	local head = 1
+	while queue[head] do
+		local part = queue[head]
+		head += 1
+		for _, other in links[part] or {} do
+			if not owner[other] then
+				owner[other] = owner[part]
+				table.insert(queue, other)
+			end
+		end
+	end
+
+	local model = Instance.new("Model")
+	for name, part in real do
+		if name ~= "HumanoidRootPart" then
+			local copy = PreviewRig.Copy(part, posed[name])
+			if not copy then
+				model:Destroy()
+				return nil
+			end
+			copy.Parent = model
+		end
+	end
+	for _, part in others do
+		local name = owner[part]
+		if part == real[name] or part.Transparency >= 1 then continue end
+		if not name then
+			-- not welded in any way we can follow: it goes with the nearest limb
+			local nearest = math.huge
+			for limb, limbPart in real do
+				local distance = (limbPart.Position - part.Position).Magnitude
+				if distance < nearest then name, nearest = limb, distance end
+			end
+		end
+		local copy = PreviewRig.Copy(part, posed[name] * real[name].CFrame:ToObjectSpace(part.CFrame))
+		if copy then copy.Parent = model end
+	end
+
+	-- clothes are only drawn on a model with a Humanoid
+	for _, child in character:GetChildren() do
+		if child:IsA("Clothing") or child:IsA("ShirtGraphic") or child:IsA("BodyColors") then
+			child:Clone().Parent = model
+		end
+	end
+	Instance.new("Humanoid").Parent = model
+
+	local limbs = {}
+	for name, part in real do
+		if name ~= "HumanoidRootPart" then limbs[name] = { CFrame = posed[name], Size = part.Size } end
+	end
+	return { Model = model, Limbs = limbs, Joints = joints }
+end
+
+function PreviewRig.Dummy()
+	local model = Instance.new("Model")
+	local limbs, joints = {}, {}
+	for _, shape in {
+		{ "Head", 0, 1.5, 1.2, 1.2 }, { "UpperTorso", 0, 0.1, 2, 1.6 }, { "LowerTorso", 0, -0.9, 2, 0.4 },
+		{ "LeftUpperArm", -1.5, 0.3, 1, 1.2 }, { "LeftLowerArm", -1.5, -0.8, 1, 1 }, { "LeftHand", -1.5, -1.5, 1, 0.4 },
+		{ "RightUpperArm", 1.5, 0.3, 1, 1.2 }, { "RightLowerArm", 1.5, -0.8, 1, 1 }, { "RightHand", 1.5, -1.5, 1, 0.4 },
+		{ "LeftUpperLeg", -0.5, -1.7, 1, 1.2 }, { "LeftLowerLeg", -0.5, -2.85, 1, 1.1 }, { "LeftFoot", -0.5, -3.55, 1, 0.3 },
+		{ "RightUpperLeg", 0.5, -1.7, 1, 1.2 }, { "RightLowerLeg", 0.5, -2.85, 1, 1.1 }, { "RightFoot", 0.5, -3.55, 1, 0.3 },
+	} do
+		local part = Instance.new("Part")
+		part.Name = shape[1]
+		part.Size = Vector3.new(shape[4], shape[5], shape[1] == "Head" and 1.2 or 1)
+		part.CFrame = CFrame.new(shape[2], shape[3], 0)
+		part.Anchored = true
+		part.Color = Color3.fromRGB(163, 162, 165)
+		if shape[1] == "Head" then
+			local mesh = Instance.new("SpecialMesh")
+			mesh.MeshType = Enum.MeshType.Head
+			mesh.Scale = Vector3.new(1.25, 1.25, 1.25)
+			mesh.Parent = part
+		end
+		part.Parent = model
+		limbs[shape[1]] = { CFrame = part.CFrame, Size = part.Size }
+	end
+	for name, at in {
+		Neck = Vector3.new(0, 0.9, 0), Waist = Vector3.new(0, -0.7, 0),
+		LeftShoulder = Vector3.new(-1.2, 0.6, 0), LeftElbow = Vector3.new(-1.5, -0.3, 0), LeftWrist = Vector3.new(-1.5, -1.3, 0),
+		RightShoulder = Vector3.new(1.2, 0.6, 0), RightElbow = Vector3.new(1.5, -0.3, 0), RightWrist = Vector3.new(1.5, -1.3, 0),
+		LeftHip = Vector3.new(-0.5, -1.1, 0), LeftKnee = Vector3.new(-0.5, -2.3, 0), LeftAnkle = Vector3.new(-0.5, -3.4, 0),
+		RightHip = Vector3.new(0.5, -1.1, 0), RightKnee = Vector3.new(0.5, -2.3, 0), RightAnkle = Vector3.new(0.5, -3.4, 0),
+	} do
+		joints[name] = at
+	end
+	return { Model = model, Limbs = limbs, Joints = joints }
+end
+
+-- changes when the character is another one, or wears or holds something else
+function PreviewRig.Mark(character)
+	if not character then return "" end
+	local parts, clothes = 0, ""
+	for _, inst in character:GetDescendants() do
+		if inst:IsA("BasePart") then
+			parts += 1
+		elseif inst:IsA("Shirt") then
+			clothes ..= inst.ShirtTemplate
+		elseif inst:IsA("Pants") then
+			clothes ..= inst.PantsTemplate
+		end
+	end
+	return `{parts}{clothes}`
+end
+
+-- A camera in front of the rig, turned a little to the side, that draws the body this many pixels tall with its
+-- middle at this height in a view this big. Gives back the camera's CFrame and where everything lands on screen.
+function PreviewRig.Frame(rig, width, height, tall, middle, fov)
+	local bottom, top = math.huge, -math.huge
+	local function corners(limb, visit)
+		local half = limb.Size / 2
+		for index = 0, 7 do
+			visit(limb.CFrame * Vector3.new(
+				index % 2 == 0 and half.X or -half.X,
+				index % 4 < 2 and half.Y or -half.Y,
+				index < 4 and half.Z or -half.Z
+			))
+		end
+	end
+	for _, limb in rig.Limbs do
+		corners(limb, function(point)
+			bottom, top = math.min(bottom, point.Y), math.max(top, point.Y)
+		end)
+	end
+
+	local focal = (height / 2) / math.tan(math.rad(fov / 2))
+	local distance = focal * (top - bottom) / tall
+	local turn = math.rad(15)
+	local out = Vector3.new(math.sin(turn), 0, -math.cos(turn))
+	local eye = Vector3.new(0, (top + bottom) / 2 + (middle - height / 2) * distance / focal, 0) + out * distance
+	-- looking back along out: half a turn from the default, less the little to the side
+	local camera = CFrame.new(eye) * CFrame.Angles(0, math.pi - turn, 0)
+
+	local function screen(point)
+		local seen = camera:PointToObjectSpace(point)
+		local depth = math.max(-seen.Z, 0.1)
+		return width / 2 + seen.X * focal / depth, height / 2 - seen.Y * focal / depth, focal / depth
+	end
+
+	local left, high, right, low = math.huge, math.huge, -math.huge, -math.huge
+	for _, limb in rig.Limbs do
+		corners(limb, function(point)
+			local x, y = screen(point)
+			left, right = math.min(left, x), math.max(right, x)
+			high, low = math.min(high, y), math.max(low, y)
+		end)
+	end
+
+	local points = {}
+	for name, at in rig.Joints do
+		local x, y = screen(at)
+		points[name] = { x, y }
+	end
+	-- the ends of the limbs are their middles
+	for _, name in { "Head", "LeftHand", "RightHand", "LeftFoot", "RightFoot" } do
+		local x, y = screen(rig.Limbs[name].CFrame.Position)
+		points[name] = { x, y }
+	end
+
+	local headX, headY, scale = screen(rig.Limbs.Head.CFrame.Position)
+	return camera, {
+		Left = math.floor(left) - 1, Top = math.floor(high) - 1, Right = math.ceil(right) + 1, Bottom = math.ceil(low) + 1,
+		Points = points, HeadX = headX, HeadY = headY, HeadRadius = rig.Limbs.Head.Size.Y / 2 * scale,
+	}
+end
+
+-- A live picture of a player ESP box: what is switched on, in its colors, and where each part sits around the box.
+-- The text and the health bar are dragged to another side of the box, and a click on a colored line opens its color.
+--   options: Parts = { Enabled, Box, BoxStyle, BoxFill, Name, Info, Skeleton, HeadDot, Look, Snapline, Arrow, Flags,
+--            Warning, Visible, SquadColor, Font, TextSize, Outline } (the elements that hold those settings)
+--   The value is the layout, { Name = "Top", Health = "Left", ... }, saved under the element's flag.
+--   object:SetAs("Enemy" | "Visible" | "Aiming" | "Squad") previews the colors of that case.
+--   object.OnDraw is called after each redraw.
+function Section:EspPreview(options)
+	local win, parts = self.Window, options.Parts
+	-- the preview's height, how tall the body is drawn in it, and where its middle sits
+	local height, tall, middle, fov = 268, 112, 137, 20
+	local item = self:_item(height, "EspPreview", options.Name or "ESP Preview")
+
+	local defaults = { Name = "Top", Distance = "Bottom", Item = "Bottom", Health = "Left", Flags = "Right" }
+	local sides = { Top = true, Bottom = true, Left = true, Right = true }
+	local object = { Item = item, Value = table.clone(defaults), Callback = options.Callback, As = "Enemy" }
+
+	local canvas = new("Frame", {
+		Bg = "Background", Position = Offset(1, 1), Size = Dim2(1, -2, 1, -2), Radius = Metrics.CardRadius,
+		Border = "Outline", ClipsDescendants = true,
+	}, item.Frame)
+	local hit = new("TextButton", { Size = Dim2(1, 0, 1, 0) }, canvas)
+	local note = label(canvas, { Fg = "InactiveText", Text = "ESP is off", TextSize = 11, X = 8, Y = 4, RowH = 14, W = 120 })
+
+	local function plain(class, z)
+		local inst = Instance.new(class)
+		inst.BorderSizePixel = 0
+		inst.ZIndex = z
+		inst.Parent = canvas
+		return inst
+	end
+	local function edge(inst, color)
+		local stroke = Instance.new("UIStroke")
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		stroke.Color = color or Color3.new(0, 0, 0)
+		stroke.Thickness = 1
+		stroke.Parent = inst
+		return stroke
+	end
+	local function round(n) return math.floor(n + 0.5) end
+	local function put(inst, x, y, w, h)
+		inst.Position = Offset(round(x), round(y))
+		inst.Size = Offset(round(w), round(h))
+	end
+	local function join(inst, ax, ay, bx, by)
+		local dx, dy = bx - ax, by - ay
+		inst.AnchorPoint = Vec2(0.5, 0.5)
+		put(inst, (ax + bx) / 2, (ay + by) / 2, math.sqrt(dx * dx + dy * dy), 1)
+		inst.Rotation = math.deg(math.atan2(dy, dx))
+	end
+
+	-- the body the parts are drawn over, in a viewport under them
+	local viewport = plain("ViewportFrame", 1)
+	viewport.BackgroundTransparency = 1
+	viewport.Ambient = Color3.fromRGB(175, 175, 175)
+	viewport.LightColor = Color3.new(1, 1, 1)
+	viewport.LightDirection = Vector3.new(0.4, -0.6, 1)
+	local camera = Instance.new("Camera")
+	camera.FieldOfView = fov
+	camera.Parent = viewport
+	viewport.CurrentCamera = camera
+	local world = Instance.new("WorldModel")
+	world.Parent = viewport
+
+	local rig, mark = nil, nil
+	local dirty = true -- set when the next look has to draw again
+	-- where the box, the joints and the head land, for the view's current width
+	local shape, shapeWidth = nil, 0
+
+	local fill = plain("Frame", 2)
+	local snap = plain("Frame", 3)
+	local box = {}
+	for index = 1, 8 do
+		box[index] = plain("Frame", 5)
+		edge(box[index])
+	end
+
+	local bones = {}
+	for _, pair in {
+		{ "Head", "Neck" }, { "Neck", "Waist" },
+		{ "Neck", "LeftShoulder" }, { "LeftShoulder", "LeftElbow" }, { "LeftElbow", "LeftWrist" }, { "LeftWrist", "LeftHand" },
+		{ "Neck", "RightShoulder" }, { "RightShoulder", "RightElbow" }, { "RightElbow", "RightWrist" }, { "RightWrist", "RightHand" },
+		{ "Waist", "LeftHip" }, { "LeftHip", "LeftKnee" }, { "LeftKnee", "LeftAnkle" }, { "LeftAnkle", "LeftFoot" },
+		{ "Waist", "RightHip" }, { "RightHip", "RightKnee" }, { "RightKnee", "RightAnkle" }, { "RightAnkle", "RightFoot" },
+	} do
+		table.insert(bones, { From = pair[1], To = pair[2], Frame = plain("Frame", 4) })
+	end
+
+	-- copies your character again when it has changed
+	local function refreshRig()
+		local character = Players.LocalPlayer.Character
+		local now = PreviewRig.Mark(character)
+		if rig and rig.Character == character and now == mark then return end
+		mark = now
+
+		local ok, built = false, nil
+		if character then ok, built = pcall(PreviewRig.FromCharacter, character) end
+		built = (ok and built) or PreviewRig.Dummy()
+		built.Character = character
+
+		if rig then rig.Model:Destroy() end
+		rig = built
+		rig.Model.Parent = world
+		shape = nil
+		dirty = true
+	end
+
+	local headDot = plain("Frame", 6)
+	headDot.BackgroundTransparency = 1
+	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, headDot)
+	local headRing = edge(headDot)
+	local look = plain("Frame", 6)
+
+	local arrow = plain("TextLabel", 6)
+	arrow.BackgroundTransparency = 1
+	arrow.Text, arrow.TextSize = utf8.char(9664), 14
+	put(arrow, 6, height / 2 - 8, 16, 16)
+
+	local healthBack = plain("Frame", 6)
+	healthBack.BackgroundColor3 = Color3.new(0, 0, 0)
+	local healthFill = plain("Frame", 7)
+	healthFill.BackgroundColor3 = Color3.fromRGB(215, 215, 40)
+	local healthText = plain("TextLabel", 8)
+	healthText.BackgroundTransparency = 1
+	healthText.Text = "65"
+
+	-- what can be dragged, the health bar by a wider strip than it is
+	local function handle(z)
+		local button = plain("TextButton", z)
+		button.BackgroundTransparency = 1
+		button.AutoButtonColor = false
+		button.Text = ""
+		return button
+	end
+	local texts = { Name = handle(8), Distance = handle(8), Item = handle(8), Flags = handle(8), Health = handle(9) }
+	local order = { "Name", "Distance", "Item", "Flags" }
+
+	-- the layout being dragged, shown before it is let go
+	local held = nil
+	local width = 0
+	local segments = {} -- this draw's colored lines, for clicks: { Object, ax, ay, bx, by }
+
+	local function on(part) return part ~= nil and part.Value == true end
+
+	local function draw()
+		width = trackWidth(win, item)
+		if not shape or shapeWidth ~= width then
+			local view
+			view, shape = PreviewRig.Frame(rig, width, height - 2, tall, middle, fov)
+			camera.CFrame = view
+			viewport.Size = Offset(width, height - 2)
+			shapeWidth = width
+		end
+		local cx = math.floor(width / 2)
+		local left, right, boxTop, boxBottom = shape.Left, shape.Right, shape.Top, shape.Bottom
+		local headX, headY = shape.HeadX, shape.HeadY
+		local layout = held or object.Value
+		table.clear(segments)
+
+		local info = (parts.Info and parts.Info.Value) or {}
+		local squad, aiming = object.As == "Squad", object.As == "Aiming" and on(parts.Warning)
+		local override = nil
+		if aiming then
+			override = parts.Warning.Color.Value
+		elseif object.As == "Visible" and on(parts.Visible) then
+			override = parts.Visible.Color.Value
+		end
+		local function colorOf(part, ignoreOverride)
+			if squad and parts.SquadColor then return parts.SquadColor.Value end
+			if override and not ignoreOverride then return override end
+			return part.Color.Value
+		end
+		local function part(which, shown, ax, ay, bx, by)
+			if shown then table.insert(segments, { which, ax, ay, bx, by }) end
+		end
+
+		note.Visible = not on(parts.Enabled)
+
+		-- snapline
+		local shown = on(parts.Snapline)
+		snap.Visible = shown
+		if shown then
+			snap.BackgroundColor3 = colorOf(parts.Snapline)
+			join(snap, cx, height, cx, boxBottom)
+			part(parts.Snapline, true, cx, height, cx, boxBottom)
+		end
+
+		-- box
+		shown = on(parts.Box)
+		fill.Visible = shown and parts.BoxFill ~= nil and parts.BoxFill.Value == true
+		local corners = parts.BoxStyle ~= nil and parts.BoxStyle.Value == "Corners"
+		for index, segment in box do segment.Visible = shown and (corners or index <= 4) end
+		if shown then
+			local color = colorOf(parts.Box)
+			fill.BackgroundColor3, fill.BackgroundTransparency = color, 0.8
+			put(fill, left, boxTop, right - left, boxBottom - boxTop)
+			for _, segment in box do segment.BackgroundColor3 = color end
+			if corners then
+				local length = math.floor(math.min(right - left, boxBottom - boxTop) * 0.25)
+				put(box[1], left, boxTop, length, 1); put(box[2], left, boxTop, 1, length)
+				put(box[3], right - length, boxTop, length, 1); put(box[4], right, boxTop, 1, length)
+				put(box[5], left, boxBottom, length, 1); put(box[6], left, boxBottom - length, 1, length)
+				put(box[7], right - length, boxBottom, length + 1, 1); put(box[8], right, boxBottom - length, 1, length)
+			else
+				put(box[1], left, boxTop, right - left, 1); put(box[2], left, boxBottom, right - left + 1, 1)
+				put(box[3], left, boxTop, 1, boxBottom - boxTop); put(box[4], right, boxTop, 1, boxBottom - boxTop)
+			end
+			part(parts.Box, true, left, boxTop, right, boxTop)
+			part(parts.Box, true, left, boxBottom, right, boxBottom)
+			part(parts.Box, true, left, boxTop, left, boxBottom)
+			part(parts.Box, true, right, boxTop, right, boxBottom)
+		end
+
+		-- skeleton
+		shown = on(parts.Skeleton)
+		for _, bone in bones do
+			bone.Frame.Visible = shown
+			if shown then
+				local from, to = shape.Points[bone.From], shape.Points[bone.To]
+				local ax, ay, bx, by = from[1], from[2], to[1], to[2]
+				bone.Frame.BackgroundColor3 = colorOf(parts.Skeleton)
+				join(bone.Frame, ax, ay, bx, by)
+				part(parts.Skeleton, true, ax, ay, bx, by)
+			end
+		end
+
+		-- head dot and view direction
+		shown = on(parts.HeadDot)
+		headDot.Visible = shown
+		if shown then
+			headRing.Color = colorOf(parts.HeadDot, true)
+			local radius = shape.HeadRadius
+			put(headDot, headX - radius, headY - radius, radius * 2, radius * 2)
+			part(parts.HeadDot, true, headX - radius, headY, headX + radius, headY)
+		end
+		shown = on(parts.Look)
+		look.Visible = shown
+		if shown then
+			look.BackgroundColor3 = colorOf(parts.Look, true)
+			join(look, headX, headY, headX + 36, headY + 8)
+			part(parts.Look, true, headX, headY, headX + 36, headY + 8)
+		end
+
+		shown = on(parts.Arrow)
+		arrow.Visible = shown
+		if shown then
+			arrow.TextColor3 = colorOf(parts.Arrow, not aiming)
+			part(parts.Arrow, true, 8, height / 2, 20, height / 2)
+		end
+
+		-- text
+		local size = ({ Small = 11, Medium = 12, Large = 14 })[parts.TextSize and parts.TextSize.Value or "Medium"] or 12
+		local fontName = parts.Font and parts.Font.Value or "Plex"
+		-- the closest built in Roblox fonts to the drawing fonts
+		local family = if fontName == "UI" then "SourceSansPro" elseif fontName == "System" then "Arial" else "Inconsolata"
+		local font = Font.new(`rbxasset://fonts/families/{family}.json`)
+		local outline = parts.Outline == nil or parts.Outline.Value == true
+		local function style(inst, text, color, textSize)
+			inst.FontFace = font
+			inst.TextSize = textSize
+			inst.Text = text
+			inst.TextColor3 = color
+			inst.TextStrokeColor3 = Color3.new(0, 0, 0)
+			inst.TextStrokeTransparency = outline and 0.2 or 1
+		end
+
+		-- health
+		local healthShown = info["Health Bar"] == true
+		local healthSide = layout.Health
+		local upright = healthSide == "Left" or healthSide == "Right"
+		for _, inst in { healthBack, healthFill, healthText, texts.Health } do inst.Visible = healthShown end
+		local clear = { Top = 0, Bottom = 0, Left = 0, Right = 0 }
+		if healthShown then
+			style(healthText, "65", Color3.new(1, 1, 1), size - 1)
+			local tall, wide = boxBottom - boxTop, right - left
+			healthText.TextXAlignment = Enum.TextXAlignment.Center
+			if upright then
+				clear[healthSide] = 25
+				local x = if healthSide == "Left" then left - 7 else right + 3
+				put(healthBack, x, boxTop - 1, 4, tall + 2)
+				local filled = round(tall * 0.65)
+				put(healthFill, x + 1, boxBottom - filled, 2, filled)
+				put(healthText, if healthSide == "Left" then x - 17 else x + 5, boxBottom - filled - size / 2, 16, size)
+				put(texts.Health, if healthSide == "Left" then x - 18 else x - 4, boxTop - 1, 26, tall + 2)
+			else
+				clear[healthSide] = 7
+				local y = if healthSide == "Top" then boxTop - 7 else boxBottom + 3
+				put(healthBack, left - 1, y, wide + 2, 4)
+				put(healthFill, left, y + 1, round(wide * 0.65), 2)
+				put(healthText, right + 3, y - size / 2 + 2, 16, size)
+				put(texts.Health, left - 1, y - 4, wide + 2, 12)
+			end
+		end
+
+		local words = {
+			Name = { on(parts.Name), "PlayerName", on(parts.Name) and colorOf(parts.Name, true) or nil, size },
+			Distance = { info.Distance == true, "128 studs", Color3.new(1, 1, 1), size },
+			Item = {
+				info["Held Item"] == true or info.Attachments == true,
+				info.Attachments and "M4A1 [ACOG]" or "M4A1", Color3.fromRGB(210, 210, 210), size,
+			},
+			Flags = { on(parts.Flags) or aiming, "", Color3.new(1, 1, 1), size - 2 },
+		}
+		local flagLines = {}
+		if aiming then table.insert(flagLines, "AIMING") end
+		if on(parts.Flags) then
+			table.insert(flagLines, "AIM")
+			table.insert(flagLines, "CROUCH")
+			table.insert(flagLines, "LIGHT")
+		end
+		words.Flags[2] = table.concat(flagLines, "\n")
+		if aiming and not on(parts.Flags) then words.Flags[3] = parts.Warning.Color.Value end
+
+		-- each side is filled from the box outwards in the same order the game draws it
+		local columns = { Top = {}, Bottom = {}, Left = {}, Right = {} }
+		for _, key in order do
+			local word = words[key]
+			local inst = texts[key]
+			inst.Visible = word[1] == true
+			if word[1] then
+				local count, longest = 0, 0
+				for line in string.gmatch(word[2], "[^\n]+") do
+					count += 1
+					longest = math.max(longest, #line)
+				end
+				style(inst, word[2], word[3], word[4])
+				table.insert(columns[layout[key]], { Inst = inst, W = math.ceil(longest * word[4] * 0.65) + 6, H = count * word[4] })
+			end
+		end
+
+		for side, column in columns do
+			local total = 0
+			for _, entry in column do total += entry.H end
+			local y = if side == "Top" then boxTop - 3 - clear.Top - total
+				elseif side == "Bottom" then boxBottom + 2 + clear.Bottom
+				else boxTop - 2
+			for _, entry in column do
+				local x, align = cx - entry.W / 2, Enum.TextXAlignment.Center
+				if side == "Left" then
+					x, align = left - 4 - clear.Left - entry.W, Enum.TextXAlignment.Right
+				elseif side == "Right" then
+					x, align = right + 4 + clear.Right, Enum.TextXAlignment.Left
+				end
+				entry.Inst.TextXAlignment = align
+				entry.Inst.TextYAlignment = Enum.TextYAlignment.Top
+				-- a little taller than the text, as lines that don't fit a label are not drawn
+				put(entry.Inst, x, y, entry.W, entry.H + 4)
+				y += entry.H
+			end
+		end
+
+		if object.OnDraw then fire(object.OnDraw) end
+	end
+
+	function object:Set(value, silent)
+		local layout = table.clone(defaults)
+		if type(value) == "table" then
+			for key, side in value do
+				if defaults[key] and sides[side] then layout[key] = side end
+			end
+		end
+		object.Value = layout
+		dirty = true
+		if not silent then changed(object, layout) end
+	end
+
+	function object:SetAs(mode)
+		object.As = mode
+		dirty = true
+	end
+
+	-- the part a click landed nearest to, within a few pixels
+	local function partAt(x, y)
+		local best, nearest = nil, 6
+		for _, segment in segments do
+			local which, ax, ay, bx, by = table.unpack(segment)
+			local dx, dy = bx - ax, by - ay
+			local along = math.clamp(((x - ax) * dx + (y - ay) * dy) / math.max(dx * dx + dy * dy, 1), 0, 1)
+			local distance = math.sqrt((x - ax - dx * along) ^ 2 + (y - ay - dy * along) ^ 2)
+			if distance < nearest then best, nearest = which, distance end
+		end
+		return best
+	end
+
+	local function openColor(which)
+		if which and which.Color then win:OpenPicker(canvas, which.Color) end
+	end
+
+	hit.MouseButton1Click:Connect(function()
+		local point = mousePos() - canvas.AbsolutePosition
+		openColor(partAt(point.X, point.Y))
+	end)
+
+	for key, inst in texts do
+		inst.InputBegan:Connect(function(input)
+			if not isClick(input) then return end
+			local start, moved = mousePos(), false
+			local function sideAt(point)
+				local x = point.X - canvas.AbsolutePosition.X - (shape.Left + shape.Right) / 2
+				local y = point.Y - canvas.AbsolutePosition.Y - (shape.Top + shape.Bottom) / 2
+				x, y = x / ((shape.Right - shape.Left) / 2), y / ((shape.Bottom - shape.Top) / 2)
+				if math.abs(x) > math.abs(y) then return x < 0 and "Left" or "Right" end
+				return y < 0 and "Top" or "Bottom"
+			end
+			beginDrag(function(point)
+				moved = moved or (point - start).Magnitude > 4
+				if not moved then return end
+				local side = sideAt(point)
+				if not held or held[key] ~= side then
+					held = table.clone(object.Value)
+					held[key] = side
+					dirty = true
+				end
+			end, function()
+				if held then
+					local layout = held
+					held = nil
+					object:Set(layout)
+				elseif not moved and key == "Name" then
+					openColor(parts.Name)
+				end
+			end)
+		end)
+	end
+
+	-- redrawn only when something it shows has changed, and only while it can be seen
+	local last, wait, since = "", 0, math.huge
+	local watched = {}
+	for _, key in { "Enabled", "Box", "BoxStyle", "BoxFill", "Name", "Info", "Skeleton", "HeadDot", "Look", "Snapline", "Arrow", "Flags", "Warning", "Visible", "SquadColor", "Font", "TextSize", "Outline" } do
+		if parts[key] then table.insert(watched, parts[key]) end
+	end
+	local function signature()
+		local out = { tostring(trackWidth(win, item)) }
+		for _, element in watched do
+			local value = element.Value
+			if type(value) == "table" then
+				for _, option in element.Options do table.insert(out, value[option] and "1" or "0") end
+			else
+				table.insert(out, tostring(value))
+			end
+			if element.Color then table.insert(out, tostring(element.Color.Value)) end
+		end
+		return table.concat(out, ",")
+	end
+	Jobs[function(dt)
+		wait -= dt
+		since += dt
+		if not dirty and wait > 0 then return end
+		wait = 1 / 20
+		if not win.Visible or item.Section.Tab.Page.Parent ~= win.Pages then
+			-- looked at again as soon as it is back on screen
+			since = math.huge
+			return
+		end
+		if since >= 1 then
+			since = 0
+			refreshRig()
+		end
+		local now = signature()
+		if dirty or now ~= last then
+			dirty, last = false, now
+			draw()
+		end
+	end] = true
+
+	refreshRig()
+	draw()
+	register(self, object, options, item)
+	return object
+end
+
 function Tab:Section(options)
 	local win = self.Window
 	local column = self.Columns[options.Side or 1]
@@ -3851,8 +4599,13 @@ function Tab:Section(options)
 	local chevron = options.Collapsible and makeIcon(header, "chevron", 12, titleColor, "Tab", {
 		AnchorPoint = Vec2(1, 0), Position = Dim2(1, -3, 0, 2),
 	}) or nil
+	-- wraps onto as many lines as it needs, the header grows with it (see below)
+	local about = nil
 	if options.Description then
-		label(header, { Fg = "InactiveText", Text = options.Description, TextSize = 11, RowH = 14, Y = 18, Truncate = Enum.TextTruncate.AtEnd })
+		about = new("TextLabel", {
+			Fg = "InactiveText", Text = options.Description, TextSize = 11, TextWrapped = true,
+			Position = Offset(0, 18), Size = Dim2(1, 0, 0, 14),
+		}, header)
 	end
 	local section
 	local card = new("Frame", {
@@ -3888,6 +4641,23 @@ function Tab:Section(options)
 	end
 	section:Layout(false)
 	if options.Collapsed then section:SetCollapsed(true, false) end
+	if about then
+		local meter = wrapMeter(about)
+		local function fit()
+			local textH = math.max(math.ceil(meter.TextBounds.Y), 14)
+			about.Size = Dim2(1, 0, 0, textH)
+			local height = Metrics.HeaderDescH + textH - 14
+			if height ~= section.HeaderH then
+				section.HeaderH = height
+				header.Size = Dim2(1, 0, 0, height - 8)
+				card.Position = Offset(1, height + 1)
+				section:Layout(false)
+			end
+		end
+		meter:GetPropertyChangedSignal("TextBounds"):Connect(fit)
+		table.insert(win.ResizeJobs, fit)
+		fit()
+	end
 	return section
 end
 
@@ -4007,7 +4777,8 @@ function Window:Tab(options)
 	tab.Label = label(button, { Text = options.Name, X = 33, TextSize = 13, RowH = Metrics.TabH, Fg = color, Right = 6, Truncate = Enum.TextTruncate.AtEnd })
 	tab.LabelY = tab.Label.Position.Y.Offset
 
-	tab.Page = new("Frame", { Name = options.Name, Size = Dim2(1, 0, 1, 0), Visible = false }, self.Pages)
+	-- built in the park, SelectTab brings it into the window (see where Park is made)
+	tab.Page = new("Frame", { Name = options.Name, Size = Dim2(1, 0, 1, 0), Visible = false }, self.Park)
 	tab.Columns = {}
 	for index = 1, 2 do
 		local scroll = new("ScrollingFrame", {
@@ -4051,8 +4822,10 @@ function Window:SelectTab(tab, instant)
 	self:CloseFloating()
 	if previous then
 		previous.Page.Visible = false
+		previous.Page.Parent = self.Park
 		previous.Paint()
 	end
+	tab.Page.Parent = self.Pages
 	tab.Page.Visible = true
 	tab.Paint()
 	self.Indicator.Visible = true
@@ -4675,6 +5448,7 @@ function Window:_applySize(width, height)
 	self.Width, self.Height = width, height
 	self.ColumnW = (width - Metrics.ContentX - Metrics.Pad * 3) / 2
 	self.Holder.Size = Offset(width, height)
+	self.Park.Size = Offset(width - Metrics.ContentX, height - Metrics.Pad * 2)
 	for _, tab in self.Tabs do
 		for index, column in tab.Columns do
 			local x = Metrics.Pad + (index - 1) * (self.ColumnW + Metrics.Pad)
@@ -4700,6 +5474,10 @@ function Window:SetSize(width, height)
 	snap(self.Holder, "Position", Offset(position.X.Offset + (width - self.Width) / 2, position.Y.Offset + (height - self.Height) / 2))
 	self.Moved[self.Holder] = true
 	self:_applySize(width, height)
+	if self.Places.Window then
+		self:_notePlace(self.Holder)
+		self:_savePlaces()
+	end
 end
 
 function Window:_beginResize(axisX, axisY, onEnd)
@@ -4717,7 +5495,11 @@ function Window:_beginResize(axisX, axisY, onEnd)
 		self.Moved[self.Holder] = true
 		snap(self.Holder, "Position", Offset(left + width / 2, top + height / 2))
 		self:_applySize(width, height)
-	end, onEnd)
+		self:_notePlace(self.Holder)
+	end, function()
+		self:_savePlaces()
+		if onEnd then onEnd() end
+	end)
 end
 
 function Window:_buildResize()
@@ -4768,7 +5550,11 @@ function Window:_makeDraggable(handle, target, allowed)
 			local delta = point - start
 			if delta.Magnitude < 1 and not self.Moved[target] then return end
 			self.Moved[target] = true
-			place(target, "Position", self:_clamped(target, origin.X.Offset + delta.X, origin.Y.Offset + delta.Y), not Instant, "Follow")
+			local goal = self:_clamped(target, origin.X.Offset + delta.X, origin.Y.Offset + delta.Y)
+			self:_notePlace(target, goal)
+			place(target, "Position", goal, not Instant, "Follow")
+		end, function()
+			if self.Moved[target] then self:_savePlaces() end
 		end)
 	end)
 end
@@ -5546,6 +6332,48 @@ end
 -- Element menu: right-click any element for Reset, Favourite and Copy Flag. A favourite shows a
 -- mirror of the element in the Favourites tab, linked to it in both directions.
 -------------------------------------------------------------------------------
+
+-- Where the window and the panels on screen were put, kept between runs on its own, not as part of a config:
+-- { Window = { x, y, width, height }, Watermark = { x, y }, ... }
+local LayoutStore = { Path = "Blossom/layout.json", Memory = {} }
+
+function LayoutStore.read()
+	local data = LayoutStore.Memory
+	if typeof(readfile) == "function" and typeof(isfile) == "function" and isfile(LayoutStore.Path) then
+		local ok, decoded = pcall(function() return HttpService:JSONDecode(readfile(LayoutStore.Path)) end)
+		data = ok and type(decoded) == "table" and decoded or {}
+	end
+	local places = {}
+	for name, at in data do
+		if type(at) == "table" and type(at[1]) == "number" and type(at[2]) == "number" then places[name] = table.clone(at) end
+	end
+	return places
+end
+
+function LayoutStore.write(places)
+	if typeof(writefile) ~= "function" then
+		LayoutStore.Memory = table.clone(places)
+		return
+	end
+	pcall(function()
+		if typeof(isfolder) == "function" and not isfolder("Blossom") then makefolder("Blossom") end
+		writefile(LayoutStore.Path, HttpService:JSONEncode(places))
+	end)
+end
+
+-- Notes where something with a place name has been put; _savePlaces writes it down.
+function Window:_notePlace(target, position)
+	local name = self.PlaceNames[target]
+	if not name then return end
+	position = position or target.Position
+	local at = { position.X.Offset, position.Y.Offset }
+	if target == self.Holder then at[3], at[4] = self.Width, self.Height end
+	self.Places[name] = at
+end
+
+function Window:_savePlaces()
+	LayoutStore.write(self.Places)
+end
 
 local FavouritesStore = { Path = "Blossom/favourites.json", Memory = {} }
 
@@ -6396,6 +7224,7 @@ function Window:BuildSettings(tab)
 		Tooltip = "Opens and closes without a fade and drags without smoothing. Lighter on your frame rate; turn off for the animations.",
 		Callback = function(Value) self:SetInstant(Value) end,
 	})
+	if self.Version then menu:Paragraph({ Title = "Version", Text = self.Version }) end
 	menu:Dropdown({ Name = "Font", Options = FontOrder, Default = "Inter", NoSave = true, Callback = function(value) self:SetFont(value) end })
 	menu:Dropdown({ Name = "Text Weight", Options = WeightOrder, Default = BodyWeight.Name, NoSave = true, Callback = function(value) self:SetTextWeight(value) end })
 
@@ -6455,6 +7284,7 @@ function Window:_buildWatermark(options)
 		entry:GetPropertyChangedSignal("TextBounds"):Connect(layout)
 	end
 	self.Watermark = frame
+	self.PlaceNames[frame] = "Watermark"
 	self.WatermarkLayout = layout
 	self.WatermarkStats = fourth
 	self:_makeDraggable(frame, frame)
@@ -6477,18 +7307,248 @@ function Window:_buildHotkeys()
 	text:GetPropertyChangedSignal("TextBounds"):Connect(fit)
 	fit()
 	self.Hotkeys = holder
+	self.PlaceNames[holder] = "Hotkeys"
 	self:_makeDraggable(head, holder)
+end
+
+-- A panel on the screen listing the latest events, a shot log for one. It is separate from the window, so it stays up
+-- with the menu closed, and it can be dragged while the menu is open.
+--   options: Title, Icon, Rows, Lifetime (seconds), Width, Empty, Shown (a function: whether the panel is on),
+--   feed:Add({ Tag = "HIT", Color = Color3, Text = "...", Detail = "..." }) only stores the entry and may be called
+--   from any thread. The panel is drawn by the menu's own frame loop.
+function Window:Feed(options)
+	local win = self
+	local width, count, lifetime = options.Width or 320, options.Rows or 8, options.Lifetime or 12
+	local headH, rowH = 26, 22
+
+	local holder = new("Frame", { Name = "Feed", Size = Offset(width, headH), Visible = false }, self.Screen)
+	local card = new("Frame", {
+		Bg = "Background", Size = Dim2(1, 0, 1, 0), Radius = Metrics.FloatRadius, Border = "Outline", ClipsDescendants = true,
+	}, holder)
+	makeIcon(card, options.Icon or "target", 14, "Accent", "Background", { Position = Offset(9, 6) })
+	label(card, { Text = options.Title or "Log", TextSize = 12, Weight = Enum.FontWeight.SemiBold, X = 31, RowH = headH })
+	new("Frame", { Bg = "Outline", Position = Offset(0, headH), Size = Dim2(1, 0, 0, 1) }, card)
+	local empty = label(card, { Fg = "InactiveText", Text = options.Empty or "Nothing yet", TextSize = 12, X = 10, Y = headH + 3, RowH = rowH })
+
+	-- every row is made now, so that adding an entry later makes no objects
+	local rows = {}
+	for index = 1, count do
+		local frame = new("Frame", { Position = Offset(0, headH + 3 + (index - 1) * rowH), Size = Dim2(1, 0, 0, rowH), Visible = false }, card)
+		local row = { Frame = frame }
+		row.Bar = new("Frame", { BackgroundTransparency = 0, Position = Offset(1, 4), Size = Offset(2, rowH - 8), Radius = Metrics.SmallRadius }, frame)
+		row.Clock = label(frame, { Fg = "InactiveText", TextSize = 11, X = 10, W = 52, RowH = rowH })
+		row.Tag = new("TextLabel", {
+			TextSize = 11, Weight = Enum.FontWeight.SemiBold, Position = Offset(64, capOffset(rowH, 11)), Size = Offset(48, rowH),
+		}, frame)
+		row.Text = label(frame, { TextSize = 12, X = 114, Right = 62, RowH = rowH, Truncate = Enum.TextTruncate.AtEnd })
+		row.Detail = label(frame, { Fg = "InactiveText", TextSize = 11, X = width - 60, W = 50, RowH = rowH })
+		row.Detail.TextXAlignment = Enum.TextXAlignment.Right
+		rows[index] = row
+	end
+
+	local entries, dirty = {}, true
+	local feed = { Holder = holder }
+
+	function feed:Add(entry)
+		table.insert(entries, {
+			At = os.clock(), Clock = os.date("%H:%M:%S"),
+			Tag = entry.Tag or "", Color = entry.Color, Text = entry.Text or "", Detail = entry.Detail or "",
+		})
+		if #entries > count then table.remove(entries, 1) end
+		dirty = true
+	end
+
+	function feed:Clear()
+		table.clear(entries)
+		dirty = true
+	end
+
+	Jobs[function()
+		local on = options.Shown == nil or options.Shown() == true
+		if not on then
+			if #entries > 0 then feed:Clear() end
+			holder.Visible = false
+			return
+		end
+
+		while entries[1] and os.clock() - entries[1].At > lifetime do
+			table.remove(entries, 1)
+			dirty = true
+		end
+
+		-- nothing to read and no menu to drag it by: no empty box on the screen
+		local shown = win.Visible or #entries > 0
+		holder.Visible = shown
+		if not shown then return end
+
+		if dirty then
+			dirty = false
+			for index, row in rows do
+				local entry = entries[index]
+				row.Frame.Visible = entry ~= nil
+				if entry then
+					local color = entry.Color or Current.Accent
+					row.Bar.BackgroundColor3 = color
+					row.Tag.TextColor3 = color
+					setText(row.Tag, entry.Tag)
+					setText(row.Clock, entry.Clock)
+					setText(row.Text, entry.Text)
+					setText(row.Detail, entry.Detail)
+				end
+			end
+			empty.Visible = #entries == 0
+			holder.Size = Offset(width, headH + 6 + math.max(#entries, 1) * rowH)
+		end
+	end] = true
+
+	self.Feeds = self.Feeds or {}
+	table.insert(self.Feeds, holder)
+	self.PlaceNames[holder] = "Feed " .. (options.Title or "Log")
+	self:_makeDraggable(card, holder, function() return win.Visible end)
+	self:_placeOverlays()
+	return feed
+end
+
+-- A small panel on the screen, outside the menu, showing how one thing stands right now: a heading, who it is about
+-- (picture, name, the line under it and a tag) if anyone, and rows of label and value. It is up while it has something
+-- to say, or while the menu is open so it can be dragged into place, and its place is kept like the window's.
+--   card:Set({ UserId =, Name =, Sub =, Tag =, TagColor =, Rows = { { Label, Value, Color? } } })   card:Set(nil)
+-- options: Title, Icon, Width = 232, Rows = 8 (most shown), LabelWidth = 72, ValueWidth (values right aligned in that
+--          width and the labels take the rest), Empty, Shown(), Top (share of the screen height it starts at, on the right)
+function Window:Card(options)
+	local win = self
+	local width, count = options.Width or 232, options.Rows or 8
+	local labelW, valueW = options.LabelWidth or 72, options.ValueWidth
+	local headH, rowH, whoH = 26, 18, 44
+
+	local holder = new("Frame", { Name = "Card", Size = Offset(width, headH), Visible = false }, self.Screen)
+	local panel = new("Frame", {
+		Bg = "Background", Size = Dim2(1, 0, 1, 0), Radius = Metrics.FloatRadius, Border = "Outline", ClipsDescendants = true,
+	}, holder)
+	makeIcon(panel, options.Icon or "target", 14, "Accent", "Background", { Position = Offset(9, 6) })
+	label(panel, { Text = options.Title or "Info", TextSize = 12, Weight = Enum.FontWeight.SemiBold, X = 31, RowH = headH })
+	new("Frame", { Bg = "Outline", Position = Offset(0, headH), Size = Dim2(1, 0, 0, 1) }, panel)
+	local empty = label(panel, { Fg = "InactiveText", Text = options.Empty or "Nothing yet", TextSize = 12, X = 10, Y = headH + 4, RowH = rowH })
+
+	-- everything is made now, so that showing something new makes no objects
+	local who = new("Frame", { Position = Offset(0, headH + 1), Size = Dim2(1, 0, 0, whoH), Visible = false }, panel)
+	local picture = new("ImageLabel", { Bg = "Element", Position = Offset(10, 7), Size = Offset(30, 30), Radius = FULL }, who)
+	local name = label(who, { Text = "", TextSize = 13, Weight = Enum.FontWeight.SemiBold, X = 48, Y = 6, Right = 10, RowH = 16, Truncate = Enum.TextTruncate.AtEnd })
+	local sub = label(who, { Fg = "InactiveText", Text = "", TextSize = 11, X = 48, Y = 22, Right = 72, RowH = 14, Truncate = Enum.TextTruncate.AtEnd })
+	local tag = new("TextLabel", {
+		Text = "", TextSize = 11, Weight = Enum.FontWeight.SemiBold, Position = Offset(width - 78, 22 + capOffset(14, 11)),
+		Size = Offset(68, 14), TextXAlignment = Enum.TextXAlignment.Right,
+	}, who)
+
+	local rows = {}
+	for index = 1, count do
+		local frame = new("Frame", { Size = Dim2(1, 0, 0, rowH), Visible = false }, panel)
+		local row = { Frame = frame }
+		row.Label = label(frame, {
+			Fg = valueW and "Text" or "InactiveText", Text = "", TextSize = 12, X = 10, RowH = rowH,
+			W = not valueW and labelW or nil, Right = valueW and valueW + 14 or nil, Truncate = Enum.TextTruncate.AtEnd,
+		})
+		row.Value = new("TextLabel", {
+			Text = "", TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd,
+			Position = valueW and Offset(width - valueW - 10, capOffset(rowH, 12)) or Offset(14 + labelW, capOffset(rowH, 12)),
+			Size = valueW and Offset(valueW, rowH) or Offset(width - labelW - 24, rowH),
+			TextXAlignment = valueW and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left,
+		}, frame)
+		rows[index] = row
+	end
+
+	local data, dirty = nil, true
+	local card = { Holder = holder }
+
+	function card:Set(value)
+		data = value
+		dirty = true
+	end
+
+	Jobs[function()
+		local on = options.Shown == nil or options.Shown() == true
+		local shown = on and (win.Visible or data ~= nil)
+		holder.Visible = shown
+		if not shown then return end
+
+		-- colours are written as they are now, so that a change of theme reaches them
+		if dirty then
+			dirty = false
+			local y = headH + 1
+			local person = data ~= nil and data.Name ~= nil
+			who.Visible = person
+			if person then
+				setText(name, data.Name)
+				setText(sub, data.Sub or "")
+				setText(tag, data.Tag or "")
+				picture.Visible = data.UserId ~= nil
+				if data.UserId then
+					picture.Image = ("rbxthumb://type=AvatarHeadShot&id=%d&w=48&h=48"):format(data.UserId)
+				end
+				name.Position = Offset(data.UserId and 48 or 10, name.Position.Y.Offset)
+				sub.Position = Offset(data.UserId and 48 or 10, sub.Position.Y.Offset)
+				y += whoH
+			end
+			y += 4
+			local listed = data and data.Rows or {}
+			for index, row in rows do
+				local entry = listed[index]
+				row.Frame.Visible = entry ~= nil
+				if entry then
+					row.Frame.Position = Offset(0, y)
+					setText(row.Label, entry[1])
+					setText(row.Value, entry[2])
+					y += rowH
+				end
+			end
+			empty.Visible = data == nil
+			if data == nil then y += rowH end
+			holder.Size = Offset(width, y + 5)
+		end
+
+		local listed = data and data.Rows or {}
+		for index, row in rows do
+			local entry = listed[index]
+			if entry then
+				local color = entry[3] or Current.Text
+				if row.Value.TextColor3 ~= color then row.Value.TextColor3 = color end
+			end
+		end
+		local color = data and data.TagColor or Current.Accent
+		if tag.TextColor3 ~= color then tag.TextColor3 = color end
+	end] = true
+
+	self.Cards = self.Cards or {}
+	table.insert(self.Cards, { Holder = holder, Top = options.Top or 0.3, Width = width })
+	self.PlaceNames[holder] = "Card " .. (options.Title or "Info")
+	self:_makeDraggable(panel, holder, function() return win.Visible end)
+	self:_placeOverlays()
+	return card
 end
 
 -- Everything anchored to the screen is placed at whole pixels, the main defence against blurry text.
 function Window:_placeOverlays()
 	local size = self.Screen.AbsoluteSize
 	if size.X <= 0 then return end
+	-- what was put somewhere before goes back there, the rest to its own spot
+	for target, name in self.PlaceNames do
+		local at = self.Places[name]
+		if at then
+			self.Moved[target] = true
+			target.Position = self:_clamped(target, at[1], at[2])
+		end
+	end
 	if not self.Moved[self.Holder] then self.Holder.Position = Offset(floor(size.X / 2), floor(size.Y / 2)) end
 	if self.Watermark and not self.Moved[self.Watermark] then
 		self.Watermark.Position = Offset(floor((size.X - self.Watermark.Size.X.Offset) / 2), size.Y - 44)
 	end
 	if self.Hotkeys and not self.Moved[self.Hotkeys] then self.Hotkeys.Position = Offset(14, floor((size.Y - 300) / 2)) end
+	for _, feed in self.Feeds or {} do
+		if not self.Moved[feed] then feed.Position = Offset(14, math.max(70, floor(size.Y * 0.12))) end
+	end
+	for _, card in self.Cards or {} do
+		if not self.Moved[card.Holder] then card.Holder.Position = Offset(size.X - card.Width - 14, math.max(70, floor(size.Y * card.Top))) end
+	end
 	if self.NotifyStack and #self.NotifyStack > 0 then self:_stackNotifications() end
 end
 
@@ -6598,11 +7658,13 @@ function Blossom.new(options)
 	local win = setmetatable({
 		Width = startW, Height = startH, MinSize = minSize, ColumnW = (startW - Metrics.ContentX - Metrics.Pad * 3) / 2,
 		ResizeJobs = {}, ResizeHandles = {},
+		Version = options.Version,
 		Title = options.Title or "Blossom", Logo = options.Logo, TintLogo = options.TintLogo == true, Tabs = {}, Sections = {}, Columns = {}, Index = {}, Binds = {}, Colors = {}, Flags = {},
 		ThemeRows = {}, HotkeyEntries = {}, HotkeyOrder = {}, NotifyStack = {}, Connections = {}, Jobs = {}, Moved = {}, PendingThemeKeys = {}, FlagOwners = {},
 		ThemeClock = 0, SidebarY = Metrics.FirstCategory, SidebarHasTabs = false, SidebarAfterCategory = false,
 		Visible = true, ThemeName = options.Theme or "Blossom", MenuKey = options.MenuKey or Enum.KeyCode.RightShift,
 		LastPopupTime = 0, DropdownClosedAt = 0, Dependents = {}, DialogQueue = {},
+		Places = LayoutStore.read(), PlaceNames = {},
 	}, Window)
 	win.FavouritesOn = options.Favourites ~= false
 	win.Favourites, win.FavMirrors, win.FavGroups, win.FavQueue, win.MenuOwners = win.FavouritesOn and FavouritesStore.read() or {}, {}, {}, {}, {}
@@ -6620,10 +7682,21 @@ function Blossom.new(options)
 	win.Screen = screen
 	ScreenRef = screen
 
+	-- the size it was left at, as far as this screen has room for it
+	local left = win.Places.Window
+	if left and type(left[3]) == "number" and type(left[4]) == "number" then
+		local room = screen.AbsoluteSize
+		win.Width = evenClamp(math.min(left[3], room.X > 0 and room.X - 8 or left[3]), minSize.X, math.huge)
+		win.Height = evenClamp(math.min(left[4], room.Y > 0 and room.Y - 8 or left[4]), minSize.Y, math.huge)
+		win.ColumnW = (win.Width - Metrics.ContentX - Metrics.Pad * 3) / 2
+		startW, startH = win.Width, win.Height
+	end
+
 	local holder = new("Frame", {
 		Name = "Window", AnchorPoint = Vec2(0.5, 0.5), Size = Offset(win.Width, win.Height), ZIndex = 10,
 	}, screen)
 	win.Holder = holder
+	win.PlaceNames[holder] = "Window"
 	local root = new("Frame", { Bg = "Background", Active = true, Size = Dim2(1, 0, 1, 0), Radius = Metrics.WindowRadius, Border = "Outline" }, holder)
 	addShadow(root, "Large")
 	win.Root = root
@@ -6656,6 +7729,13 @@ function Blossom.new(options)
 		Name = "Pages", Position = Offset(0, Metrics.Pad), Size = Dim2(1, 0, 1, -Metrics.Pad * 2), ClipsDescendants = true,
 	}, content)
 	win.Veil = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Size = Dim2(1, 0, 1, 0), ZIndex = 5 }, win.Pages)
+
+	-- Where the tabs that aren't open wait. Roblox repositions every descendant of the window when it moves and walks
+	-- them all when it is shown, and with every tab inside that was thousands of objects a frame while dragging. The
+	-- park never moves or shows, and is the size of the page area so that parked pages measure the same.
+	win.Park = new("Frame", {
+		Name = "Park", Visible = false, Size = Offset(startW - Metrics.ContentX, startH - Metrics.Pad * 2),
+	}, screen)
 
 	win.DragLayer = new("Frame", { Name = "Drag", Size = Dim2(1, 0, 1, 0), ZIndex = 30 }, screen)
 	-- Settings panels sit under popups and dropdown lists, which can open from inside them.

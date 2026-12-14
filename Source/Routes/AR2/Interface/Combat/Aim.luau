@@ -1,13 +1,19 @@
+local HttpService = game:GetService("HttpService")
 local Base = require("@core/Base")
 local Game = require("@routes/AR2/Game")
+local Targeting = require("@core/Targeting")
 
--- Everything that picks or hits a target, and what shows where your shots went (bullet tracers, hit notifications, hit sounds), in one tab. Each feature is one toggle and its tuning sits behind the
--- toggle's cog, so the tab reads as a list of features. The Selection section is shared by silent aim, camera aim,
--- the trigger bot, melee and grenades.
+-- the player list's marks are kept on their own, so that loading a config never changes who is on the list
+local Marked = "Citadelle/players.json"
+
+-- Two tabs. Aimbot holds everything that picks or hits a target, Hit Effects what shows and sounds where your shots went: bullet
+-- tracers, hit notifications and hit sounds. Each feature is one toggle and its tuning sits behind the toggle's cog, so
+-- a tab reads as a list of features. The Selection section says who gets targeted, for silent aim, camera aim, the
+-- trigger bot, melee and grenades, and holds the player list: whitelisted people never are, marked ones come first.
 -- Not offered: AR2 has no downed state and no safe zones, and the client is never sent other players' health.
 return function(self)
 	local Tab = Base.Window:Tab({
-		Name = "Aim",
+		Name = "Aimbot",
 		Icon = "target",
 	})
 
@@ -295,7 +301,7 @@ return function(self)
 			Options = { "Hit Chance", "Near Crosshair", "Nearest" },
 			Default = "Hit Chance",
 			Multi = false,
-			Description = "Hit Chance mixes near crosshair and near you with a chance roll. Near Crosshair is closest to your mouse, Nearest is closest to you.",
+			Tooltip = "Hit Chance mixes near crosshair and near you with a chance roll. Near Crosshair is closest to your mouse, Nearest is closest to you.",
 			Flag = "Combat/Selection/Target",
 		})
 		Section:RangeSlider({
@@ -304,7 +310,7 @@ return function(self)
 			Max = 100,
 			Default = { 20, 80 },
 			Suffix = "%",
-			Description = "Each shot's chance to be redirected is picked between these two.",
+			Tooltip = "Each shot's chance to be redirected is picked between these two.",
 			Flag = "Combat/Selection/Chance",
 			DependsOn = Priority,
 			DependsValue = "Hit Chance",
@@ -318,11 +324,57 @@ return function(self)
 			Tooltip = "Targets further away are ignored.",
 			Flag = "Combat/Selection/Distance",
 		})
+
+		Section:Paragraph({ Title = "Players", Text = "Whitelisted players are never targeted. Targets are picked first." })
+
+		local List
+		local function Keep()
+			pcall(function()
+				writefile(Marked, HttpService:JSONEncode(List.Value))
+			end)
+		end
+
+		List = Section:PlayerList({
+			Name = "Players",
+			Height = 5 * 30 + 4,
+			Actions = { "Whitelist", "Target" },
+			NoSave = true,
+			Callback = function(Player, Action)
+				-- one or the other, not both
+				local Other = if Action == "Target" then "Whitelist" else "Target"
+				local Tags = List.Tags[Player.UserId]
+				if Tags and Tags[Action] and Tags[Other] then
+					List:SetTag(Player, Other, false, true)
+				end
+				Keep()
+			end,
+		})
+
+		Section:Button({
+			Name = "Clear All Marks",
+			Tooltip = "Removes everyone from the whitelist and the targets, including people who have left.",
+			Callback = function()
+				List:Set({}, true)
+				Keep()
+			end,
+		})
+
+		pcall(function()
+			if isfile(Marked) then
+				List:Set(HttpService:JSONDecode(readfile(Marked)), true)
+			end
+		end)
+
+		-- the aim features and the ESP read the list's own table
+		Targeting.Marks = List.Tags
+		Base.OnCleanup(function()
+			Targeting.Marks = {}
+		end)
 	end
 
 	--@ hitbox expander
 	do
-		local Section = Tab:Section({ Name = "Hitbox Expander", Icon = "cube", Side = 2, Collapsible = true })
+		local Section = Tab:Section({ Name = "Hitbox Expander", Icon = "cube", Side = 1, Collapsible = true })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
@@ -412,11 +464,34 @@ return function(self)
 			Flag = "Combat/Info/Enabled",
 		})
 		Info:Settings():Toggle({ Name = "Show Distance", Default = true, Tooltip = "Adds the distance in studs.", Flag = "Combat/Info/Distance" })
+
+		Section:Toggle({
+			Name = "Target Card",
+			Default = false,
+			Description = "A panel on the current target: distance, what they hold and wear. Drag it while the menu is open.",
+			Flag = "Combat/Card/Enabled",
+		})
+		-- made here, on the menu's own thread; Features/Combat/Aim.luau only fills it in
+		Base.TargetCard = Base.Window:Card({
+			Title = "Target",
+			Icon = "user",
+			Rows = 14,
+			Top = 0.45,
+			Empty = "No target",
+			Shown = function()
+				return Base.Flags["Combat/Card/Enabled"].Value == true
+			end,
+		})
 	end
+
+	local Effects = Base.Window:Tab({
+		Name = "Hit Effects",
+		Icon = "bullet",
+	})
 
 	--@ tracers
 	do
-		local Section = Tab:Section({ Name = "Bullet Tracers", Icon = "bullet", Side = 2, Collapsible = true })
+		local Section = Effects:Section({ Name = "Bullet Tracers", Icon = "bullet", Side = 1 })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",
@@ -447,7 +522,19 @@ return function(self)
 			Flag = "Combat/Tracers/Style",
 			DependsOn = Enabled,
 		})
-		Section:Toggle({ Name = "Taper", Default = true, Tooltip = "The beam gets thinner toward the gun.", Flag = "Combat/Tracers/Taper", DependsOn = Style, DependsValue = "Beam" })
+		-- these hang off another option, and also go while tracers are off
+		local function WithTracers(Option, Wanted)
+			return function()
+				if Enabled.Value ~= true then
+					return false
+				elseif Wanted then
+					return table.find(Wanted, Option.Value) ~= nil
+				end
+				return Option.Value == true
+			end
+		end
+
+		Section:Toggle({ Name = "Taper", Default = true, Tooltip = "The beam gets thinner toward the gun.", Flag = "Combat/Tracers/Taper", DependsOn = WithTracers(Style, { "Beam" }) })
 		Section:Slider({
 			Name = "Comet Speed",
 			Min = 50,
@@ -456,8 +543,7 @@ return function(self)
 			Suffix = " st/s",
 			Tooltip = "How fast the comet flies.",
 			Flag = "Combat/Tracers/Speed",
-			DependsOn = Style,
-			DependsValue = "Comet",
+			DependsOn = WithTracers(Style, { "Comet" }),
 		})
 		Section:Slider({
 			Name = "Motion Speed",
@@ -467,8 +553,7 @@ return function(self)
 			Suffix = " st/s",
 			Tooltip = "How fast the pattern moves or spins.",
 			Flag = "Combat/Tracers/DashSpeed",
-			DependsOn = Style,
-			DependsValue = { "Plasma", "DNA", "Chain", "Arrow Stream", "Hearts", "Stars", "Skulls", "Frost", "Matrix", "Equalizer", "Flame", "Galaxy", "Dashed", "Dotted", "Pulse", "Helix", "Double Helix", "Wave", "Rings", "Chevrons" },
+			DependsOn = WithTracers(Style, { "Plasma", "DNA", "Chain", "Arrow Stream", "Hearts", "Stars", "Skulls", "Frost", "Matrix", "Equalizer", "Flame", "Galaxy", "Dashed", "Dotted", "Pulse", "Helix", "Double Helix", "Wave", "Rings", "Chevrons" }),
 		})
 		Section:Slider({ Name = "Thickness", Min = 1, Max = 5, Default = 2, Suffix = "px", Tooltip = "How thick the tracer is.", Flag = "Combat/Tracers/Thickness", DependsOn = Enabled })
 		Section:Slider({
@@ -495,12 +580,12 @@ return function(self)
 		})
 
 		local Impact = Section:Toggle({ Name = "Impact Marker", Default = false, Tooltip = "Marks the spot where the bullet landed.", Flag = "Combat/Tracers/Impact", DependsOn = Enabled })
-		Section:Slider({ Name = "Marker Size", Min = 2, Max = 20, Default = 6, Suffix = "px", Tooltip = "Size of the impact mark.", Flag = "Combat/Tracers/ImpactSize", DependsOn = Impact })
+		Section:Slider({ Name = "Marker Size", Min = 2, Max = 20, Default = 6, Suffix = "px", Tooltip = "Size of the impact mark.", Flag = "Combat/Tracers/ImpactSize", DependsOn = WithTracers(Impact) })
 	end
 
 	--@ hit notifications
 	do
-		local Section = Tab:Section({ Name = "Hit Notifications", Icon = "check", Side = 2, Collapsible = true })
+		local Section = Effects:Section({ Name = "Hit Notifications", Icon = "check", Side = 2 })
 		Section:Toggle({
 			Name = "Hit Notifications",
 			Default = false,
@@ -516,28 +601,23 @@ return function(self)
 		Section:Toggle({
 			Name = "Shot Log",
 			Default = false,
-			Description = "A list on the screen of your last hits and rejected shots.",
+			Description = "A panel of your last hits and rejected shots. Drag it while the menu is open.",
 			Flag = "Combat/Visuals/ShotLog",
 		})
-	end
-
-	--@ auto ping
-	do
-		local Section = Tab:Section({ Name = "Auto Ping", Icon = "search", Side = 2, Collapsible = true })
-		Section:Toggle({
-			Name = "Enabled",
-			Default = false,
-			KeybindName = "Auto Ping",
-			Description = "Pings silent aim's target for your squad when you can see them, with the ping type you last used.",
-			Flag = "Combat/Ping/Enabled",
+		-- made here, on the menu's own thread; Features/Combat/HitNotify.luau only adds to it
+		Base.ShotFeed = Base.Window:Feed({
+			Title = "Shot Log",
+			Icon = "target",
+			Empty = "No shots yet",
+			Shown = function()
+				return Base.Flags["Combat/Visuals/ShotLog"].Value == true
+			end,
 		})
-		Section:Slider({ Name = "Max Distance", Min = 50, Max = 1000, Default = 300, Suffix = "st", Flag = "Combat/Ping/Distance" })
-		Section:Slider({ Name = "Interval", Min = 1, Max = 15, Default = 4, Suffix = "s", Flag = "Combat/Ping/Interval" })
 	end
 
 	--@ hit sounds
 	do
-		local Section = Tab:Section({ Name = "Hit Sounds", Icon = "target", Side = 2, Collapsible = true })
+		local Section = Effects:Section({ Name = "Hit Sounds", Icon = "target", Side = 2 })
 
 		local Enabled = Section:Toggle({
 			Name = "Enabled",

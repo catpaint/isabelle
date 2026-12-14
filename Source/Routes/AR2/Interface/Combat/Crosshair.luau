@@ -81,7 +81,7 @@ return function(self)
 
 	--@ hit effects
 	do
-		local Section = Tab:Section({ Name = "Hit Effects", Icon = "check", Side = 2, Collapsible = true })
+		local Section = Tab:Section({ Name = "Hit Marker", Icon = "check", Side = 2, Collapsible = true })
 
 		local Marker = Section:Toggle({
 			Name = "Hit Marker",

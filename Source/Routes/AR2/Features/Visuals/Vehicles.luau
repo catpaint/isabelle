@@ -3,6 +3,7 @@ local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
+local Esp = require("@core/Esp")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
@@ -10,16 +11,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local NearPlane = 0.1 -- studs in front of the camera, anything closer cannot be projected
 local MaxHighlights = 25 -- Roblox draws at most 31 highlights at once, the player and zombie chams use none
-local Black = Color3.new(0, 0, 0)
-local White = Color3.new(1, 1, 1)
-
-local FontSizes = { Small = 13, Medium = 15, Large = 18 }
-
--- the same immediate drawing as the player ESP, see Features/Visuals/Players.luau
-local Immediate = DrawingImmediate
-local Fonts = (Immediate and Immediate.Fonts) or (Drawing and Drawing.Fonts) or {}
-local TextFont = Fonts.Plex or Fonts.UI or 2
-local PaintLayer = 2
+local Muted = Color3.fromRGB(210, 210, 210)
 
 -- Every vehicle is a model in workspace.Vehicles (the server keeps them all there, up to Configs/VehicleLimits.MaxVehicles).
 -- The box is the model's own bounding box, which turns with the vehicle, so it fits from every angle.
@@ -31,42 +23,10 @@ return function(self)
 		end)
 	end
 
-	--// Draw queue
-	local Queue, Count = {}, 0
+	-- the same drawing kit as the player ESP, see Core/Esp
+	local Kit = Esp(States, Base.OnCleanup, 0)
 
-	local function Push(Kind, A, B, C, D, E, F, G, H, I)
-		Count += 1
-		local Command = Queue[Count]
-		if not Command then
-			Command = {}
-			Queue[Count] = Command
-		end
-
-		Command[1], Command[2], Command[3], Command[4], Command[5] = Kind, A, B, C, D
-		Command[6], Command[7], Command[8], Command[9], Command[10] = E, F, G, H, I
-	end
-
-	local Arity = {
-		Line = 5, Circle = 6, FilledCircle = 5, Triangle = 6, FilledTriangle = 5,
-		Rectangle = 6, FilledRectangle = 5, Text = 7, OutlinedText = 9,
-	}
-
-	if Immediate then
-		local Paint = Immediate.GetPaint(PaintLayer):Connect(function()
-			for Index = 1, Count do
-				local Command = Queue[Index]
-				local Kind = Command[1]
-				Immediate[Kind](table.unpack(Command, 2, Arity[Kind] + 1))
-			end
-		end)
-
-		Base.OnCleanup(function()
-			Count = 0
-			pcall(function()
-				Paint:Disconnect()
-			end)
-		end)
-	else
+	if not Kit.Ready then
 		warn("[Citadelle] vehicle ESP: this executor has no DrawingImmediate, only the highlight will work")
 	end
 
@@ -168,52 +128,16 @@ return function(self)
 		return Toggle.Color.Value, 1 - Toggle.Color.Alpha
 	end
 
-	local function DrawText(Text, Position, Color, Opacity, Settings)
-		if Settings.Outline then
-			Push("OutlinedText", Position, TextFont, Settings.TextSize, Color, Opacity, Black, Opacity, Text, true)
-		else
-			Push("Text", Position, TextFont, Settings.TextSize, Color, Opacity, Text, true)
-		end
-	end
-
-	-- the direction each corner's two lines run in, made once
-	local CornerAcross = { Vector2.new(1, 0), Vector2.new(-1, 0), Vector2.new(1, 0), Vector2.new(-1, 0) }
-	local CornerDown = { Vector2.new(0, 1), Vector2.new(0, 1), Vector2.new(0, -1), Vector2.new(0, -1) }
-
-	local function DrawBox(Left, Top, Right, Bottom, Color, Opacity, Style)
-		local Width, Height = Right - Left, Bottom - Top
-
-		if Style == "Corners" then
-			local Length = math.max(math.floor(math.min(Width, Height) * 0.25), 3)
-			for Index = 1, 4 do
-				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
-				local Across, Down = CornerAcross[Index], CornerDown[Index]
-				Push("Line", Point - Across, Point + Across * (Length + 1), Black, Opacity * 0.8, 3)
-				Push("Line", Point - Down, Point + Down * (Length + 1), Black, Opacity * 0.8, 3)
-			end
-
-			for Index = 1, 4 do
-				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
-				local Across, Down = CornerAcross[Index], CornerDown[Index]
-				Push("Line", Point, Point + Across * Length, Color, Opacity, 1)
-				Push("Line", Point, Point + Down * Length, Color, Opacity, 1)
-			end
-		else
-			local Position, Size = Vector2.new(Left, Top), Vector2.new(Width, Height)
-			Push("Rectangle", Position, Size, Black, Opacity * 0.8, 0, 3)
-			Push("Rectangle", Position, Size, Color, Opacity, 0, 1)
-		end
-	end
-
 	--// One vehicle
 	local function Draw(Model, Frame, Size, Distance, Settings)
 		local Left, Top, Right, Bottom = FitBox(Frame, Size)
+		local Fade = Kit.Fade(Distance, Settings.MaxDistance)
 
 		if not Left then
 			-- the box reaches behind the camera: the name is still shown where the middle of the vehicle is
 			local Middle = Project(Frame.Position)
 			if Middle and Settings.Names then
-				DrawText(NameOf(Model), Middle, Settings.NameColor, Settings.NameOpacity, Settings)
+				Kit.Text(NameOf(Model), Middle, Settings.NameColor, Settings.NameOpacity * Fade)
 			end
 			return
 		end
@@ -227,19 +151,19 @@ return function(self)
 		local Middle = (Left + Right) / 2
 
 		if Settings.Boxes then
-			DrawBox(Left, Top, Right, Bottom, Settings.BoxColor, Settings.BoxOpacity, Settings.BoxStyle)
+			Kit.Box(Left, Top, Right, Bottom, Settings.BoxColor, Settings.BoxOpacity * Fade, Settings.BoxStyle, Settings.BoxFill)
 		end
 
 		if Settings.Tracers then
-			Push("Line", Vector2.new(HalfW, HalfH * 2), Vector2.new(Middle, Bottom), Settings.TracerColor, Settings.TracerOpacity, 1)
+			Kit.Line(Vector2.new(HalfW, HalfH * 2), Vector2.new(Middle, Bottom), Settings.TracerColor, Settings.TracerOpacity * Fade)
 		end
 
 		if Settings.Names then
-			DrawText(NameOf(Model), Vector2.new(Middle, Top - Settings.TextSize - 2), Settings.NameColor, Settings.NameOpacity, Settings)
+			Kit.Text(NameOf(Model), Vector2.new(Middle, Top - Kit.TextSize - 2), Settings.NameColor, Settings.NameOpacity * Fade)
 		end
 
 		if Settings.Distance then
-			DrawText(string.format("%d studs", math.round(Distance)), Vector2.new(Middle, Bottom + 2), White, 1, Settings)
+			Kit.Text(string.format("%d studs", math.round(Distance)), Vector2.new(Middle, Bottom + 2), Muted, Fade)
 		end
 	end
 
@@ -297,7 +221,7 @@ return function(self)
 	end
 
 	Tracker.Connection(RunService.RenderStepped:Connect(function()
-		Count = 0
+		Kit.Begin()
 
 		if not States["Visuals/Vehicles/Enabled"].Value then
 			if not Hidden then
@@ -330,10 +254,8 @@ return function(self)
 		local Highlight = States["Visuals/Vehicles/Highlight"].Value
 		local HighlightColor, HighlightOpacity = ToggleColor("Visuals/Vehicles/Highlight")
 		local MaxDistance = States["Visuals/Vehicles/MaxDistance"].Value
-
-		-- the text matches the player ESP
-		Settings.TextSize = FontSizes[States["Visuals/Players/TextSize"].Value] or FontSizes.Medium
-		Settings.Outline = States["Visuals/Players/TextOutline"].Value
+		Settings.MaxDistance = MaxDistance
+		Settings.BoxFill = States["Visuals/Vehicles/BoxFill"].Value
 
 		local Mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 		local Origin = if Mine then Mine.Position else Camera.CFrame.Position
@@ -365,6 +287,11 @@ return function(self)
 				HideHighlight(Candidate.Model)
 			end
 
+		end
+
+		-- farthest first, so that nearer ones are drawn over them
+		for Index = #Candidates, 1, -1 do
+			local Candidate = Candidates[Index]
 			Draw(Candidate.Model, Candidate.Frame, Candidate.Size, Candidate.Distance, Settings)
 		end
 	end))

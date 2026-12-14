@@ -3,6 +3,7 @@ local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
+local Esp = require("@core/Esp")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
@@ -16,17 +17,23 @@ local HordeEvery = 0.5 -- seconds between horde searches
 local HordeLink = 20 -- studs, zombies this close to each other belong to the same horde
 local HordeCooldown = 30 -- seconds between two horde notifications
 
-local Black = Color3.new(0, 0, 0)
 local White = Color3.new(1, 1, 1)
+local Muted = Color3.fromRGB(210, 210, 210)
 local HordeColor = Color3.fromRGB(255, 90, 60)
 
-local FontSizes = { Small = 13, Medium = 15, Large = 18 }
+-- the flag beside the box for what a zombie is doing (its AgroState), nothing for a wandering one
+local Behaviors = {
+	Attacking = { "CHASING", Color3.fromRGB(255, 70, 70) },
+	Investigating = { "ALERT", Color3.fromRGB(255, 215, 70) },
+}
 
--- the same immediate drawing as the player ESP, see Features/Visuals/Players.luau
-local Immediate = DrawingImmediate
-local Fonts = (Immediate and Immediate.Fonts) or (Drawing and Drawing.Fonts) or {}
-local TextFont = Fonts.Plex or Fonts.UI or 2
-local PaintLayer = 2
+-- unusual zombies are marked in a color of their own
+local TagColors = {
+	Rare = Color3.fromRGB(255, 215, 90),
+	Special = Color3.fromRGB(255, 95, 200),
+	Legacy = Color3.fromRGB(255, 140, 50),
+	Event = Color3.fromRGB(70, 235, 215),
+}
 
 -- Zombies are R15 rigs with the same limbs and Motor6D names as players (the game's zombie animator waits for
 -- exactly these). The root part is left out of the box, it does not follow the pose.
@@ -86,42 +93,10 @@ return function(self)
 	local Models = {} -- every model in workspace.Zombies
 	local Entries = {}
 
-	--// Draw queue
-	local Queue, Count = {}, 0
+	-- the same drawing kit as the player ESP, see Core/Esp
+	local Kit = Esp(States, Base.OnCleanup, 1)
 
-	local function Push(Kind, A, B, C, D, E, F, G, H, I)
-		Count += 1
-		local Command = Queue[Count]
-		if not Command then
-			Command = {}
-			Queue[Count] = Command
-		end
-
-		Command[1], Command[2], Command[3], Command[4], Command[5] = Kind, A, B, C, D
-		Command[6], Command[7], Command[8], Command[9], Command[10] = E, F, G, H, I
-	end
-
-	local Arity = {
-		Line = 5, Circle = 6, FilledCircle = 5, Triangle = 6, FilledTriangle = 5,
-		Rectangle = 6, FilledRectangle = 5, Text = 7, OutlinedText = 9,
-	}
-
-	if Immediate then
-		local Paint = Immediate.GetPaint(PaintLayer):Connect(function()
-			for Index = 1, Count do
-				local Command = Queue[Index]
-				local Kind = Command[1]
-				Immediate[Kind](table.unpack(Command, 2, Arity[Kind] + 1))
-			end
-		end)
-
-		Base.OnCleanup(function()
-			Count = 0
-			pcall(function()
-				Paint:Disconnect()
-			end)
-		end)
-	else
+	if not Kit.Ready then
 		warn("[Citadelle] zombie ESP: this executor has no DrawingImmediate, only the highlight and alerts will work")
 	end
 
@@ -165,15 +140,15 @@ return function(self)
 		return "Infected"
 	end
 
-	-- the animator states are replicated as values in the model's Animator folder, Buried among them
-	local function IsBuried(Entry)
+	-- the animator states are replicated as values in the model's Animator folder, Buried and AgroState among them
+	local function StateOf(Entry, Name)
 		local Folder = Entry.StateFolder
 		if not Folder or not Folder.Parent then
 			Folder = Entry.Model:FindFirstChild("Animator")
 			Entry.StateFolder = Folder
 		end
-		local Value = Folder and Folder:FindFirstChild("Buried")
-		return Value ~= nil and Value:IsA("ValueBase") and (Value :: any).Value == true
+		local Value = Folder and Folder:FindFirstChild(Name)
+		return if Value ~= nil and Value:IsA("ValueBase") then (Value :: any).Value else nil
 	end
 
 	--// Chams
@@ -462,48 +437,6 @@ return function(self)
 		return Toggle.Color.Value, 1 - Toggle.Color.Alpha
 	end
 
-	local function DrawText(Text, Position, Color, Opacity, Settings, Size)
-		Size = Size or Settings.TextSize
-		if Settings.Outline then
-			Push("OutlinedText", Position, TextFont, Size, Color, Opacity, Black, Opacity, Text, true)
-		else
-			Push("Text", Position, TextFont, Size, Color, Opacity, Text, true)
-		end
-	end
-
-	local function Line(From, To, Color, Opacity, Thickness)
-		Push("Line", From, To, Color, Opacity, Thickness)
-	end
-
-	-- the direction each corner's two lines run in, made once
-	local CornerAcross = { Vector2.new(1, 0), Vector2.new(-1, 0), Vector2.new(1, 0), Vector2.new(-1, 0) }
-	local CornerDown = { Vector2.new(0, 1), Vector2.new(0, 1), Vector2.new(0, -1), Vector2.new(0, -1) }
-
-	local function DrawBox(Left, Top, Right, Bottom, Color, Opacity, Style)
-		local Width, Height = Right - Left, Bottom - Top
-
-		if Style == "Corners" then
-			local Length = math.max(math.floor(math.min(Width, Height) * 0.25), 3)
-			for Index = 1, 4 do
-				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
-				local Across, Down = CornerAcross[Index], CornerDown[Index]
-				Line(Point - Across, Point + Across * (Length + 1), Black, Opacity * 0.8, 3)
-				Line(Point - Down, Point + Down * (Length + 1), Black, Opacity * 0.8, 3)
-			end
-
-			for Index = 1, 4 do
-				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
-				local Across, Down = CornerAcross[Index], CornerDown[Index]
-				Line(Point, Point + Across * Length, Color, Opacity, 1)
-				Line(Point, Point + Down * Length, Color, Opacity, 1)
-			end
-		else
-			local Position, Size = Vector2.new(Left, Top), Vector2.new(Width, Height)
-			Push("Rectangle", Position, Size, Black, Opacity * 0.8, 0, 3)
-			Push("Rectangle", Position, Size, Color, Opacity, 0, 1)
-		end
-	end
-
 	local function JointPoint(Entry, Key)
 		local Ending = Ends[Key]
 		if Ending then
@@ -532,7 +465,7 @@ return function(self)
 			if From and To then
 				local A, B = Segment(From, To)
 				if A then
-					Line(A, B, Color, Opacity, 1)
+					Kit.Line(A, B, Color, Opacity)
 				end
 			end
 		end
@@ -554,34 +487,42 @@ return function(self)
 		Right, Bottom = math.ceil(Right) + 1, math.ceil(Bottom) + 1
 		local Middle = (Left + Right) / 2
 
+		local Unusual = TagColors[Entry.Type.Tags[1]]
+		local Fade = Kit.Fade(Entry.Distance, Settings.MaxDistance)
+
 		if Settings.Boxes then
-			DrawBox(Left, Top, Right, Bottom, Settings.BoxColor, Settings.BoxOpacity, Settings.BoxStyle)
+			Kit.Box(Left, Top, Right, Bottom, Settings.BoxColor, Settings.BoxOpacity * Fade, Settings.BoxStyle, Settings.BoxFill)
 		end
 
 		if Settings.Skeleton then
-			DrawSkeleton(Entry, Settings.SkeletonColor, Settings.SkeletonOpacity)
+			DrawSkeleton(Entry, Settings.SkeletonColor, Settings.SkeletonOpacity * Fade)
 		end
-
-		local TextSize = Settings.TextSize
 
 		if Settings.Names then
-			DrawText(KnownName(Entry.Model), Vector2.new(Middle, Top - TextSize - 2), Settings.NameColor, Settings.NameOpacity, Settings)
+			Kit.Text(KnownName(Entry.Model), Vector2.new(Middle, Top - Kit.TextSize - 2), Unusual or Settings.NameColor, Settings.NameOpacity * Fade)
 		end
 
-		local Below = Bottom + 2
+		local Behavior = Settings.Chase and Behaviors[StateOf(Entry, "AgroState")]
+		if Behavior then
+			Kit.Flags({ Behavior }, Right + 4, Top - 2, Fade)
+		end
+
+		-- the lines under the box
+		local Lines = {}
 
 		if Settings.Type then
 			local Text = Entry.Type.Label
-			if IsBuried(Entry) then
+			if StateOf(Entry, "Buried") == true then
 				Text ..= " (buried)"
 			end
-			DrawText(Text, Vector2.new(Middle, Below), White, 1, Settings)
-			Below += TextSize
+			table.insert(Lines, { Text, Unusual or White })
 		end
 
 		if Settings.Distance then
-			DrawText(string.format("%d studs", math.round(Entry.Distance)), Vector2.new(Middle, Below), White, 1, Settings)
+			table.insert(Lines, { string.format("%d studs", math.round(Entry.Distance)), Muted })
 		end
+
+		Kit.Stack(Lines, Middle, Bottom + 2, Fade, false)
 	end
 
 	--// Hordes
@@ -665,11 +606,11 @@ return function(self)
 					Closest, ClosestSize = Distance, Alive
 				end
 
-				local Relative = Inverse * (Centre + Vector3.new(0, 4, 0))
+				local Relative = Inverse * (Centre + Vector3.new(0, 8, 0))
 				if -Relative.Z > NearPlane then
 					local Point = ToScreen(Relative)
-					local Text = string.format("HORDE  %d  |  %d studs", Alive, math.round(Distance))
-					DrawText(Text, Point, HordeColor, 1, Settings, Settings.TextSize + 2)
+					local Text = string.format("HORDE x%d   %d studs", Alive, math.round(Distance))
+					Kit.Text(Text, Point, HordeColor, 1, Kit.TextSize + 2)
 				end
 			end
 		end
@@ -692,7 +633,7 @@ return function(self)
 		local Horde = States["Visuals/Zombies/Horde"].Value
 		local Special = States["Visuals/Zombies/Special"].Value
 
-		Count = 0
+		Kit.Begin()
 
 		if not Enabled and not Highlight and not Horde and not Special then
 			if not Hidden then
@@ -725,17 +666,16 @@ return function(self)
 		Settings.Boxes = States["Visuals/Zombies/Boxes"].Value
 		Settings.BoxColor, Settings.BoxOpacity = ToggleColor("Visuals/Zombies/Boxes")
 		Settings.BoxStyle = States["Visuals/Zombies/BoxStyle"].Value
+		Settings.BoxFill = States["Visuals/Zombies/BoxFill"].Value
 		Settings.Names = States["Visuals/Zombies/Names"].Value
 		Settings.NameColor, Settings.NameOpacity = ToggleColor("Visuals/Zombies/Names")
 		Settings.Skeleton = States["Visuals/Zombies/Skeleton"].Value
 		Settings.SkeletonColor, Settings.SkeletonOpacity = ToggleColor("Visuals/Zombies/Skeleton")
 		Settings.HighlightColor, Settings.HighlightOpacity = ToggleColor("Visuals/Zombies/Highlight")
 		Settings.Type = States["Visuals/Zombies/Type"].Value
+		Settings.Chase = States["Visuals/Zombies/Chase"].Value
 		Settings.Distance = States["Visuals/Zombies/Distance"].Value
 
-		-- the text matches the player ESP
-		Settings.TextSize = FontSizes[States["Visuals/Players/TextSize"].Value] or FontSizes.Medium
-		Settings.Outline = States["Visuals/Players/TextOutline"].Value
 
 		local Mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 		local Origin = if Mine then Mine.Position else Camera.CFrame.Position
@@ -794,8 +734,6 @@ return function(self)
 					Base.Notify({ Text = string.format("Horde nearby: %d zombies close together", Biggest), Icon = "info" })
 				end
 			end
-
-			DrawHordes(Settings, Origin)
 		elseif #Hordes > 0 then
 			table.clear(Hordes)
 		end
@@ -803,7 +741,10 @@ return function(self)
 		-- only the nearest MaxCount are drawn and highlighted
 		table.sort(Candidates, ByDistance)
 
-		for Index, Entry in Candidates do
+		-- farthest first, so that nearer ones are drawn over them
+		for Index = #Candidates, 1, -1 do
+			local Entry = Candidates[Index]
+
 			if Index > Settings.MaxCount then
 				HideChams(Entry)
 				continue
@@ -818,6 +759,11 @@ return function(self)
 			if Enabled then
 				Draw(Entry, Settings)
 			end
+		end
+
+		-- last, so that the horde labels are over the zombies they stand for
+		if Horde then
+			DrawHordes(Settings, Origin)
 		end
 	end))
 

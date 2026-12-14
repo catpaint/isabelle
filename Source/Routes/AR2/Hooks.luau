@@ -82,36 +82,102 @@ return function(self)
 	local Bullets = Game.Libraries.Bullets
 
 	--// No spread
-	-- The width of the spread cone comes from getSpredAngle, a local function of Bullets.Fire. It reads two things: whether
-	-- the camera is in first person and whether the character is zoomed in. First person and zoomed in is the narrowest
-	-- cone there is. The server works the spread out the same way, from the flags of the last state report, so both
-	-- places are changed: the shot here, and the state report at the bottom, so that the server agrees on the cone.
-	-- This is set up before the Fire hook: once Bullets.Fire is hooked its upvalues are the hook's, not the game's.
-	local SpreadIndex = Hooks.FetchUpvalue(Bullets.Fire, "getSpredAngle") or 3
-	local GetSpreadAngle = debug.getupvalue(Bullets.Fire, SpreadIndex)
+	-- Bullets.Fire picks a shot's spread from Random.new(ShotSeed * 10000): every pellet is the aim direction turned by two
+	-- numbers from it (getSpreadVector), inside the cone getSpredAngle gives. The server is told the direction and the seed,
+	-- so it can work out the same turn. The turn is therefore cancelled, not shrunk: before the first pellet the numbers
+	-- are read off a copy of the generator, and a direction is solved which the turn carries back onto the aim. The pellets
+	-- fly from that direction and BulletFired reports it (see the Encode hook at the bottom), so the bullet goes where
+	-- aimed and still matches the seed. Nothing about aiming or moving is faked. With several pellets, the one nearest the
+	-- middle is put on the aim and the rest keep their places around it.
+	-- These are set up before the Fire hook: once Bullets.Fire is hooked its upvalues are the hook's, not the game's.
+	local NoSpreadShot = nil -- only while a shot is being fired with No Spread on: { Pellets, Direction once solved }
 
-	if typeof(GetSpreadAngle) == "function" then
-		local Original
-		Original = Hooks.new(GetSpreadAngle, function(Class, Camera, Gun, Bloom)
-			if not States["Combat/Guns/NoSpread"].Value or not Class or not Camera then
-				return Original(Class, Camera, Gun, Bloom)
+	do
+		local AngleIndex = Hooks.FetchUpvalue(Bullets.Fire, "getSpredAngle") or 3
+		local VectorIndex = Hooks.FetchUpvalue(Bullets.Fire, "getSpreadVector") or 5
+		local GetSpreadAngle = debug.getupvalue(Bullets.Fire, AngleIndex)
+		local GetSpreadVector = debug.getupvalue(Bullets.Fire, VectorIndex)
+
+		-- The direction whose own turn (Offset, as seen from the direction) lands on Aim. The game turns Offset by a pitch
+		-- and then a yaw, never a roll: the height of the result depends on the pitch alone, which gives the pitch, and the
+		-- yaw follows. There is none within a cone's width of straight up or down, the shot is then left as it was.
+		local function Solve(Aim, Offset)
+			local Reach = math.sqrt(Offset.Y ^ 2 + Offset.Z ^ 2)
+			if math.abs(Aim.Y) > Reach then
+				return Aim
 			end
 
-			-- Walking adds spread on top of the cone: the move bloom (the speed you are going, Bullets.lua's MoveBloom,
-			-- passed in as Bloom) times the gun's moving spread, and a flat amount while falling. Both are taken out, so
-			-- the cone is the same standing, walking, running or in the air. BulletFired carries the bloom to the server
-			-- as well, and is zeroed to match (see the Encode hook at the bottom).
-			-- The game reads Zooming, FirstPerson and MoveState off these, everything else comes through from the real ones.
-			local Zoomed = setmetatable({
-				Zooming = true,
-				MoveState = if Class.MoveState == "Falling" then "Walking" else Class.MoveState,
-			}, { __index = Class })
-			local FirstPerson = setmetatable({ FirstPerson = true }, { __index = Camera })
+			local Lean = math.atan2(Offset.Z, Offset.Y)
+			local Swing = math.acos(math.clamp(Aim.Y / Reach, -1, 1))
+			local Wanted = math.asin(math.clamp(Aim.Y, -1, 1))
+			local Pitch = nil
 
-			return Original(Zoomed, FirstPerson, Gun, 0)
-		end).Reference
-	else
-		warn("[Citadelle] no spread: could not find getSpredAngle in Bullets.Fire")
+			for _, Candidate in { Swing - Lean, -Swing - Lean } do
+				Candidate = math.atan2(math.sin(Candidate), math.cos(Candidate))
+
+				if math.cos(Candidate) > 0 and (not Pitch or math.abs(Candidate - Wanted) < math.abs(Pitch - Wanted)) then
+					Pitch = Candidate
+				end
+			end
+
+			if not Pitch then
+				return Aim
+			end
+
+			local Forward = Offset.Y * math.sin(Pitch) + Offset.Z * math.cos(Pitch)
+			local Yaw = math.atan2(Aim.X, Aim.Z) - math.atan2(Offset.X, Forward)
+
+			return Vector3.new(-math.cos(Pitch) * math.sin(Yaw), math.sin(Pitch), -math.cos(Pitch) * math.cos(Yaw))
+		end
+
+		if typeof(GetSpreadVector) == "function" then
+			-- swapped into Bullets.Fire alone: the other callers (other players' shots, ricochets) keep the game's own
+			debug.setupvalue(Bullets.Fire, VectorIndex, function(Generator, Aim, Angle)
+				local Shot = NoSpreadShot
+				if not Shot then
+					return GetSpreadVector(Generator, Aim, Angle)
+				end
+
+				if not Shot.Direction then
+					local Copy = Generator:Clone()
+					local Nearest, Offset = math.huge, nil
+
+					for _ = 1, Shot.Pellets do
+						local Turn = Copy:NextNumber(0, Angle)
+						local Roll = Copy:NextNumber(-math.pi, math.pi)
+
+						if Turn < Nearest then
+							Nearest = Turn
+							Offset = (CFrame.Angles(0, 0, Roll) * CFrame.Angles(Turn, 0, 0)).LookVector
+						end
+					end
+
+					Shot.Direction = Solve(Aim.Unit, Offset) * Aim.Magnitude
+				end
+
+				return GetSpreadVector(Generator, Shot.Direction, Angle)
+			end)
+			-- runs after the hooks are taken off (Core/Hooks registered its cleanup first), so this is the game's Fire again
+			Base.OnCleanup(function()
+				pcall(debug.setupvalue, Bullets.Fire, VectorIndex, GetSpreadVector)
+			end)
+		else
+			warn("[Citadelle] no spread: could not find getSpreadVector in Bullets.Fire")
+		end
+
+		-- outside a shot it is the crosshair asking for the cone's size: it closes up, since the shot has no spread to show
+		if typeof(GetSpreadAngle) == "function" then
+			local Original
+			Original = Hooks.new(GetSpreadAngle, function(Class, Camera, Gun, Bloom)
+				if not NoSpreadShot and States["Combat/Guns/NoSpread"].Value
+					and Gun and Gun.FireConfig and (Gun.FireConfig.PelletCount or 1) <= 1
+				then
+					return 0
+				end
+
+				return Original(Class, Camera, Gun, Bloom)
+			end).Reference
+		end
 	end
 
 	--// Instant hit
@@ -642,12 +708,18 @@ return function(self)
 			local Silent = States["Combat/Silent/Enabled"].Value or Rage
 			local Suppress = States["Combat/Guns/Suppressed"].Value
 			local Penetrate = States["Combat/Guns/Wallbang"].Value or (Rage and States["Combat/Rage/Wallbang"].Value)
-			local Class = ...
+			local Class, _, Gun = ...
 			local Seated = type(Class) == "table" and typeof(rawget(Class, "Vehicle")) == "Instance"
+
+			NoSpreadShot = if States["Combat/Guns/NoSpread"].Value and type(Gun) == "table" and Gun.FireConfig
+				then { Pellets = math.max(Gun.FireConfig.PelletCount or 1, 1) }
+				else nil
 
 			if not Silent and not Suppress and not Penetrate and not Seated then
 				local Seed = Fire(self, ...)
-				local _, _, Gun, Origin = ...
+				NoSpreadShot = nil
+
+				local _, _, _, Origin = ...
 				NoteShot(Seed, Gun, Origin)
 
 				return Seed
@@ -687,6 +759,7 @@ return function(self)
 			end
 
 			local Results = table.pack(pcall(Fire, self, table.unpack(Arguments, 1, Arguments.n)))
+			NoSpreadShot = nil
 			if Results[1] then
 				NoteShot(Results[2], Arguments[3], Arguments[4])
 			end
@@ -910,13 +983,7 @@ return function(self)
 	do --@ state report filter
 		local Encode
 		Encode = Hooks.new(Packets.Encode, function(self, Name, Arguments, Other)
-			-- report first person and zoomed in so that the server works the spread out the same way the shot did
 			if Name == "StateReport" and type(Arguments) == "table" then
-				if States["Combat/Guns/NoSpread"].Value then
-					Arguments.FirstPerson = true
-					Arguments.Zooming = true
-				end
-
 				-- Spin Bot: the look direction is what the server and other players take the facing from (see Movement.luau)
 				local Spin = Game.SpinReport and Game.SpinReport()
 				local Look = Arguments.LookDirection
@@ -945,9 +1012,9 @@ return function(self)
 				end
 			end
 
-			-- the bloom the shot was sent with is the speed it was fired at, which the server turns back into spread
-			if Name == "BulletFired" and type(Arguments) == "table" and States["Combat/Guns/NoSpread"].Value then
-				Arguments.MoveBloom = 0
+			-- No Spread: report the direction the pellets were flown from, not the one aimed along (see the top of the file)
+			if Name == "BulletFired" and type(Arguments) == "table" and NoSpreadShot and NoSpreadShot.Direction then
+				Arguments.Direction = NoSpreadShot.Direction
 			end
 
 			-- A shot on a head the hitbox expander enlarged is reported relative to that head, so the point it lands on can

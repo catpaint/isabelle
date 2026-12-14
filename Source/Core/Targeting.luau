@@ -26,6 +26,29 @@ SightParams.FilterType = Enum.RaycastFilterType.Exclude
 local SightIgnoring = nil
 
 --@ public
+-- What the menu's player list has marked, by UserId: { Whitelist = true } people are never picked as a target, and
+-- { Target = true } people are picked over everyone else who passes the same checks. The list's own table.
+Targeting.Marks = {} :: { [number]: { [string]: boolean } }
+
+local function MarksOf(Player: Player?, Character: Model?)
+	Player = Player or Character and Players:GetPlayerFromCharacter(Character)
+	return Player and Targeting.Marks[Player.UserId]
+end
+
+function Targeting.IsSpared(Player: Player?, Character: Model?): boolean
+	local Marked = MarksOf(Player, Character)
+	return Marked ~= nil and Marked.Whitelist == true
+end
+
+function Targeting.IsPreferred(Player: Player?, Character: Model?): boolean
+	local Marked = MarksOf(Player, Character)
+	return Marked ~= nil and Marked.Target == true and Marked.Whitelist ~= true
+end
+
+function Targeting.Allowed(Player: Player?, Character: Model): boolean
+	return not Targeting.IsSpared(Player, Character)
+end
+
 function Targeting.IsVisible(Player: Player?, Character: Model, Part: BasePart): boolean
 	local Origin = workspace.CurrentCamera.CFrame.Position
 
@@ -72,6 +95,7 @@ function Targeting.GetClosest(Options: Options): (Model?, BasePart?, number?)
 	local BestCharacter: Model? = nil
 	local BestPart: BasePart? = nil
 	local BestScore = math.huge
+	local BestRank = 0 -- 1 for a marked target, which beats anyone unmarked whatever the scores
 
 	local MouseScale = FOV or Camera.ViewportSize.Magnitude / 2
 	local PlayerScale = Radius or DefaultRange
@@ -129,8 +153,9 @@ function Targeting.GetClosest(Options: Options): (Model?, BasePart?, number?)
 					Score = Entry.Mouse / MouseScale + Entry.World / PlayerScale
 				end
 
-				if Score < BestScore then
-					BestCharacter, BestPart, BestScore = Character, Entry.Part, Score
+				local Rank = if Targeting.IsPreferred(Player, Character) then 1 else 0
+				if Rank > BestRank or (Rank == BestRank and Score < BestScore) then
+					BestCharacter, BestPart, BestScore, BestRank = Character, Entry.Part, Score, Rank
 				end
 
 				-- parts are sorted by mouse distance, the first one that passes is the closest
@@ -156,7 +181,8 @@ end
 
 -- keeps only the checks whose name is switched on, e.g. Enabled = { ["Team Check"] = true }
 function Targeting.BuildFilters(Checks: { [string]: Filter }, Enabled: { [string]: boolean }): { Filter }
-	local Filters = {}
+	-- the whitelist applies whatever checks are on
+	local Filters = { Targeting.Allowed }
 	for Name, Check in Checks do
 		if Enabled[Name] then
 			table.insert(Filters, Check)

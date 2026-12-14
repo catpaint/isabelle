@@ -302,6 +302,10 @@ return function(self)
 			return nil
 		end
 
+		if Targeting.IsSpared(Player, Model) then
+			return nil
+		end
+
 		-- the selection checks apply, except line of sight, which is this tab's own setting
 		local Part = Result.Instance
 		for Name, Check in Game.Checks do
@@ -502,4 +506,148 @@ return function(self)
 	Base.OnCleanup(function()
 		pcall(RunService.UnbindFromRenderStep, RunService, "Citadelle Aim Draw")
 	end)
+	--// Target card
+	-- Who the aim features have, with what this client knows about them: the ragebot's target, the one camera aim holds,
+	-- or else the one silent aim would shoot. What someone holds comes from the game's animator for them, what they wear
+	-- from their character's Equipment folder. Their health is not sent to us, so it is what your own hits leave of full.
+	do
+		local Animators, ItemData
+		pcall(function()
+			Animators, ItemData = Game.Classes.Animators, Game.Configs.ItemData
+		end)
+
+		local Fitted = { "Sight", "Barrel", "Underbarrel" }
+		local Worn = { "Hat", "Accessory", "Vest", "Backpack", "Belt", "Top", "Bottom" }
+		local Hold = 1.5 -- seconds a lost target stays on the card, so that passing over it does not blank it
+		local Kept, SeenAt = nil, 0
+
+		local function DisplayName(Name)
+			local Data = ItemData and ItemData[Name]
+			return if type(Data) == "table" and Data.DisplayName then Data.DisplayName else Name
+		end
+
+		local function Pick()
+			if States["Combat/Rage/Enabled"].Value and Game.Rage then
+				return (Game.Rage.Select())
+			end
+
+			if Locked and Locked.Parent then
+				return Locked
+			end
+
+			return (Game.GetTarget())
+		end
+
+		local function AddHeld(Model, Rows)
+			local Ok, Animator = pcall(function()
+				return Animators.find(Model)
+			end)
+			local Equipped = Ok and Animator and Animator.States and Animator.States.EquippedItem
+			local Name = type(Equipped) == "table" and Equipped.ItemName or nil
+
+			if not Name or Name == "" then
+				local Folder = Model:FindFirstChild("Equipped")
+				local Item = Folder and Folder:FindFirstChildWhichIsA("Model")
+				Name = Item and Item.Name
+			end
+
+			table.insert(Rows, { "Holding", if Name then DisplayName(Name) else "Nothing" })
+
+			local Attachments = Name and type(Equipped) == "table" and Equipped.Attachments
+			if type(Attachments) == "table" then
+				for _, Slot in Fitted do
+					local Attachment = Attachments[Slot]
+					if type(Attachment) == "string" and Attachment ~= "" then
+						table.insert(Rows, { Slot, DisplayName(Attachment) })
+					end
+				end
+			end
+		end
+
+		local function AddWorn(Model, Rows)
+			local Folder = Model:FindFirstChild("Equipment")
+			if not Folder then
+				return
+			end
+
+			local Found = {}
+			for _, Item in Folder:GetChildren() do
+				local Slot = Item:GetAttribute("EquipSlot")
+				if type(Slot) == "string" then
+					table.insert(Found, { Slot, DisplayName(Item:GetAttribute("ItemName") or Item.Name), table.find(Worn, Slot) or #Worn + 1 })
+				end
+			end
+
+			table.sort(Found, function(A, B)
+				if A[3] ~= B[3] then
+					return A[3] < B[3]
+				end
+				return A[1] < B[1]
+			end)
+
+			for _, Entry in Found do
+				table.insert(Rows, { Entry[1], Entry[2] })
+			end
+		end
+
+		local function Describe(Model)
+			local Root = Model:FindFirstChild("HumanoidRootPart")
+			local Mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+			local Away = if Root and Mine then `{math.round((Root.Position - Mine.Position).Magnitude)} st` else "?"
+
+			local Player = Players:GetPlayerFromCharacter(Model)
+			if not Player then
+				return { Name = Model.Name, Sub = "Zombie", Rows = { { "Distance", Away } } }
+			end
+
+			local Rows = { { "Distance", Away } }
+
+			local Health = Game.EstimateHealth and Game.EstimateHealth(Player)
+			if Health and Health < 1 then
+				table.insert(Rows, { "Health", `about {math.round(Health * 100)}%` })
+			end
+
+			AddHeld(Model, Rows)
+			AddWorn(Model, Rows)
+
+			local Marked = Targeting.IsPreferred(Player)
+			return {
+				UserId = Player.UserId,
+				Name = Player.DisplayName,
+				Sub = "@" .. Player.Name,
+				Tag = if Marked then "Target" else nil,
+				TagColor = if Marked then Color3.fromRGB(230, 88, 88) else nil,
+				Rows = Rows,
+			}
+		end
+
+		Tracker.NewThread(function()
+			while true do
+				task.wait(0.15)
+
+				if not States["Combat/Card/Enabled"].Value or not Base.TargetCard then
+					Kept = nil
+					continue
+				end
+
+				local Ok, Problem = pcall(function()
+					local Now = os.clock()
+					local Target = Pick()
+
+					if Target then
+						Kept, SeenAt = Target, Now
+					elseif Kept and (Now - SeenAt > Hold or not Kept.Parent) then
+						Kept = nil
+					end
+
+					Base.TargetCard:Set(if Kept then Describe(Kept) else nil)
+				end)
+
+				if not Ok then
+					warn("[Citadelle] target card: " .. tostring(Problem))
+					task.wait(5)
+				end
+			end
+		end)
+	end
 end

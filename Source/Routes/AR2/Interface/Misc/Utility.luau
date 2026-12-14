@@ -52,6 +52,20 @@ return function(self)
 		Low:Settings():Slider({ Name = "Threshold", Min = 5, Max = 80, Default = 35, Suffix = "%", Tooltip = "The share of full health.", Flag = "Misc/LowHealth/Threshold" })
 	end
 
+	--@ auto ping
+	do
+		local Section = Tab:Section({ Name = "Auto Ping", Icon = "search", Side = 1 })
+		Section:Toggle({
+			Name = "Enabled",
+			Default = false,
+			KeybindName = "Auto Ping",
+			Description = "Pings silent aim's target for your squad when you can see them, with the ping type you last used.",
+			Flag = "Combat/Ping/Enabled",
+		})
+		Section:Slider({ Name = "Max Distance", Min = 50, Max = 1000, Default = 300, Suffix = "st", Flag = "Combat/Ping/Distance" })
+		Section:Slider({ Name = "Interval", Min = 1, Max = 15, Default = 4, Suffix = "s", Flag = "Combat/Ping/Interval" })
+	end
+
 	--@ staff
 	do
 		local Section = Tab:Section({ Name = "Staff", Icon = "user", Side = 2, Description = "Moderators, administrators, developers and testers in this server" })

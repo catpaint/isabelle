@@ -1,7 +1,7 @@
 local Base = require("@core/Base")
 
 -- Read by Features/Visuals/Loot.luau and Features/Visuals/Vehicles.luau (the vehicle ESP; its text size and outline come
--- from the Players tab's Text section, and it has no fuel or health: the game only reads those from the server when you
+-- from the Players tab's Style section, and it has no fuel or health: the game only reads those from the server when you
 -- inspect a vehicle, other clients are not told). Rarity and category come from the game's item data (RareItem, SpecialItem,
 -- LegacyItem and EventItem marks, and the item Type). Containers are left out of the filters: the game only learns
 -- what is inside one when it is opened, so they cannot be filtered or hidden when empty. Items have no worth in the
@@ -25,6 +25,7 @@ return function(self)
 		})
 		Section:Toggle({ Name = "Containers", Default = true, Color = Color3.fromRGB(255, 220, 90), Tooltip = "Furniture you can search.", Flag = "World/Loot/Containers", DependsOn = Enabled })
 		Section:Toggle({ Name = "Items", Default = true, Color = Color3.fromRGB(120, 200, 255), Tooltip = "Items lying in the world.", Flag = "World/Loot/Items", DependsOn = Enabled })
+		Section:Toggle({ Name = "Category Colors", Default = true, Tooltip = "Items take a color from their kind, and rare ones their own. Off: every item uses the Items color.", Flag = "World/Loot/CategoryColors", DependsOn = Enabled })
 		Section:Toggle({ Name = "Show Names", Default = true, Tooltip = "Off: loot shows as a dot only.", Flag = "World/Loot/Names", DependsOn = Enabled })
 		Section:Slider({
 			Name = "Max Distance",
@@ -35,6 +36,15 @@ return function(self)
 			Tooltip = "Loot and deployables further away are not marked.",
 			Flag = "World/Loot/MaxDistance",
 		})
+		Section:Textbox({
+			Name = "Watchlist",
+			Placeholder = "Watch for: m4a1, medkit",
+			Default = "",
+			Tooltip = "Item names or parts of names, split by commas. Matching items get their own color, show whatever the filters say, and head their list.",
+			Flag = "World/Loot/Watchlist",
+			DependsOn = Enabled,
+		})
+		Section:Colorpicker({ Name = "Watchlist Color", Default = Color3.fromRGB(255, 60, 220), Flag = "World/Loot/WatchColor" })
 	end
 
 	--@ item filters, for item marks and the alert
@@ -94,6 +104,7 @@ return function(self)
 			Tooltip = "The whole box or its corners.",
 			Flag = "Visuals/Vehicles/BoxStyle",
 		})
+		Boxes:Settings():Toggle({ Name = "Fill", Default = true, Tooltip = "A see-through wash of the box color inside it.", Flag = "Visuals/Vehicles/BoxFill" })
 
 		Section:Toggle({
 			Name = "Names",
@@ -151,6 +162,27 @@ return function(self)
 			Tooltip = "How close an item must be to notify you.",
 			Flag = "World/Loot/AlertRange",
 			DependsOn = Alert,
+		})
+	end
+
+	--@ event finder
+	do
+		local Section = Tab:Section({ Name = "Event Finder", Icon = "globe", Side = 2, Description = "The events the game has put on your map" })
+
+		Section:Toggle({ Name = "Event Markers", Default = false, Color = Color3.fromRGB(255, 205, 80), Description = "Each event's name and distance, where it is.", Flag = "World/Events/Markers" })
+		Section:Toggle({ Name = "Event List", Default = false, Description = "A panel of the events and how far off they are. Drag it while the menu is open.", Flag = "World/Events/List" })
+
+		-- made here, on the menu's own thread; Features/Visuals/Loot.luau only fills it in
+		Base.EventCard = Base.Window:Card({
+			Title = "Events",
+			Icon = "globe",
+			Rows = 8,
+			ValueWidth = 64,
+			Top = 0.12,
+			Empty = "No events announced",
+			Shown = function()
+				return Base.Flags["World/Events/List"].Value == true
+			end,
 		})
 	end
 end

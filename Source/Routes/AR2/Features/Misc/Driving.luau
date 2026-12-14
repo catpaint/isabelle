@@ -4,6 +4,7 @@ local Base = require("@core/Base")
 local Hooks = require("@core/Hooks")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
+local Targeting = require("@core/Targeting")
 local States = Base.Flags
 
 -- How AR2 vehicles work (Classes/VehicleControler.lua):
@@ -617,6 +618,7 @@ return function(self)
 
 				if Root and (Root.Position - Character.RootPart.Position).Magnitude <= Range
 					and Game.Checks["Team Check"](nil, Model)
+					and Targeting.Allowed(nil, Model)
 				then
 					for _, Part in Parts do
 						pcall(firetouchinterest, Root, Part, 0)

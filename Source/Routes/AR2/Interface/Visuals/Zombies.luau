@@ -1,6 +1,6 @@
 local Base = require("@core/Base")
 
--- Read by Features/Visuals/Zombies.luau. Text size and outline come from the Players tab's Text section.
+-- Read by Features/Visuals/Zombies.luau. The text settings come from the Players tab's Style section.
 -- No health bar: zombies have no Humanoid (they animate through an AnimationController) and the game sends no zombie
 -- health to clients.
 return function(self)
@@ -36,6 +36,7 @@ return function(self)
 			Tooltip = "The whole box or its corners.",
 			Flag = "Visuals/Zombies/BoxStyle",
 		})
+		Boxes:Settings():Toggle({ Name = "Fill", Default = true, Tooltip = "A see-through wash of the box color inside it.", Flag = "Visuals/Zombies/BoxFill" })
 
 		Section:Toggle({
 			Name = "Names",
@@ -59,6 +60,13 @@ return function(self)
 			Default = false,
 			Description = "What kind of zombie it is, its Rare, Special, Legacy or Event tag, and whether it is buried.",
 			Flag = "Visuals/Zombies/Type",
+			DependsOn = Enabled,
+		})
+		Section:Toggle({
+			Name = "Chase Flag",
+			Default = false,
+			Description = "CHASING beside a zombie that is attacking, ALERT beside one that is investigating.",
+			Flag = "Visuals/Zombies/Chase",
 			DependsOn = Enabled,
 		})
 	end

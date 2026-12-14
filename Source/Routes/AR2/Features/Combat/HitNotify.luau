@@ -251,7 +251,7 @@ return function(self)
 		local Theirs = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
 		local Distance = Mine and Theirs and (Mine.Position - Theirs.Position).Magnitude or 0
 
-		Game.ShotLog(`Hit {Player.Name} for {math.round(Damage)}  |  {math.round(Distance)} studs`, "Hit")
+		Game.ShotLog(Player.Name, Damage, Distance)
 
 		if not States["Combat/Visuals/HitNotify"].Value then
 			return
@@ -270,59 +270,19 @@ return function(self)
 	end
 
 	--// Shot log
-	-- The last hits and rejected shots as lines on the screen, under each other, gone after a while
-	local LogLines = 8
-	local LogFor = 12
-	local Entries = {} -- { Time, Text, Color }
-	local Labels = {}
-
+	-- The last hits and rejected shots, in the panel the Aim tab makes (Window:Feed)
 	local HitColor = Color3.fromRGB(140, 230, 140)
 	local RejectColor = Color3.fromRGB(240, 120, 110)
 
-	local function Log(Text, Color)
-		if not States["Combat/Visuals/ShotLog"].Value then
-			return
-		end
-
-		table.insert(Entries, { Time = os.clock(), Text = `{os.date("%H:%M:%S")}  {Text}`, Color = Color })
-		if #Entries > LogLines then
-			table.remove(Entries, 1)
+	local function Log(Tag, Color, Text, Distance)
+		if Base.ShotFeed and States["Combat/Visuals/ShotLog"].Value then
+			Base.ShotFeed:Add({ Tag = Tag, Color = Color, Text = Text, Detail = `{math.round(Distance)} st` })
 		end
 	end
 
-	Game.ShotLog = function(Text, Kind)
-		Log(Text, if Kind == "Hit" then HitColor else RejectColor)
+	Game.ShotLog = function(Name, Damage, Distance)
+		Log("HIT", HitColor, `{Name}  {math.round(Damage)} dmg`, Distance)
 	end
-
-	for Index = 1, LogLines do
-		Labels[Index] = Tracker.Drawing("Text", {
-			Visible = false,
-			Size = 14,
-			Outline = true,
-			Position = Vector2.new(12, 260 + (Index - 1) * 16),
-		})
-	end
-
-	Tracker.NewThread(function()
-		while true do
-			task.wait(0.2)
-
-			local Now = os.clock()
-			while Entries[1] and (Now - Entries[1].Time > LogFor or not States["Combat/Visuals/ShotLog"].Value) do
-				table.remove(Entries, 1)
-			end
-
-			for Index, Label in Labels do
-				local Entry = Entries[Index]
-
-				if Entry then
-					Label.Text = Entry.Text
-					Label.Color = Entry.Color
-				end
-				Label.Visible = Entry ~= nil
-			end
-		end
-	end)
 
 	--// Rejected shots
 	-- Every impact the game reports is sent to the server, which works out whether it was a real hit and, if it was,
@@ -420,7 +380,7 @@ return function(self)
 
 					Total.Count += 1
 					Total.Distance = Entry.Distance
-					Log(`Rejected on {Entry.Player.Name}  |  {math.round(Entry.Distance)} studs`, RejectColor)
+					Log("REJECT", RejectColor, Entry.Player.Name, Entry.Distance)
 				end
 			end
 

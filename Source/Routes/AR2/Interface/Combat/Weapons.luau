@@ -1,11 +1,7 @@
 local Base = require("@core/Base")
 
 -- Guns, ammo, melee and grenades. Targets for melee and grenades come from Aim > Selection.
--- Spread Compensation and Match Moving Spread were removed:
---  * the spread of a shot comes from Random.new(ShotSeed * 10000) where ShotSeed is workspace:GetServerTimeNow() read
---    inside Bullets.Fire, so the spread is not known before the shot is aimed. No Spread already gives the narrowest cone.
---  * Bullets.Fire works the spread out from the same MoveBloom byte it reports in BulletFired, so the reported and
---    real moving spread always match already.
+-- How No Spread works is written where it is done, in Routes/AR2/Hooks.luau.
 return function(self)
 	local Tab = Base.Window:Tab({
 		Name = "Weapons",
@@ -38,7 +34,7 @@ return function(self)
 		Section:Toggle({
 			Name = "No Spread",
 			Default = false,
-			Description = "The tightest spread the game allows, as if aiming down sights.",
+			Description = "Bullets go where you aim, moving or not. Shotgun pellets still fan out.",
 			Flag = "Combat/Guns/NoSpread",
 		})
 		Section:Toggle({

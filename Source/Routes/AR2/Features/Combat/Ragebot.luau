@@ -70,7 +70,7 @@ return function(self)
 		local Look = Camera.CFrame.LookVector
 
 		-- the selection's own checks, except line of sight, which is this feature's setting
-		local Filters = {}
+		local Filters = { Targeting.Allowed }
 		for Name, Check in Game.Checks do
 			if Checks[Name] and Name ~= "Visible Only" then
 				table.insert(Filters, Check)
@@ -102,7 +102,7 @@ return function(self)
 				Score = math.acos(math.clamp(Look:Dot((Body.Position - Camera.CFrame.Position).Unit), -1, 1))
 			end
 
-			table.insert(Candidates, { Player = Player, Model = Model, Score = Score })
+			table.insert(Candidates, { Player = Player, Model = Model, Score = Score, Marked = Targeting.IsPreferred(Player, Model) })
 		end
 
 		for _, Player in Players:GetPlayers() do
@@ -122,6 +122,9 @@ return function(self)
 		end
 
 		table.sort(Candidates, function(A, B)
+			if A.Marked ~= B.Marked then
+				return A.Marked
+			end
 			return A.Score < B.Score
 		end)
 

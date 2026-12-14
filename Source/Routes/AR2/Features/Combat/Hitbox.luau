@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
+local Targeting = require("@core/Targeting")
 local States = Base.Flags
 
 local LocalPlayer = Players.LocalPlayer
@@ -260,6 +261,10 @@ return function(self)
 
 		local Humanoid = Model:FindFirstChildOfClass("Humanoid")
 		if Humanoid and Humanoid.Health <= 0 then
+			return nil
+		end
+
+		if Targeting.IsSpared(nil, Model) then
 			return nil
 		end
 

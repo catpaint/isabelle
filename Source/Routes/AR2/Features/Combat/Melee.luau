@@ -83,7 +83,7 @@ local function FindTargets(Character, Range)
 			end
 		end
 
-		table.insert(Found, { Model = Model, Part = Part, Distance = Distance })
+		table.insert(Found, { Model = Model, Part = Part, Distance = Distance, Marked = Targeting.IsPreferred(Player, Model) })
 	end
 
 	for _, Player in Players:GetPlayers() do
@@ -100,6 +100,9 @@ local function FindTargets(Character, Range)
 	end
 
 	table.sort(Found, function(A, B)
+		if A.Marked ~= B.Marked then
+			return A.Marked
+		end
 		return A.Distance < B.Distance
 	end)
 

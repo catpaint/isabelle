@@ -3,7 +3,9 @@ local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
 local Base = require("@core/Base")
 local Tracker = require("@core/Tracker")
+local Esp = require("@core/Esp")
 local Game = require("@routes/AR2/Game")
+local Targeting = require("@core/Targeting")
 local States = Base.Flags
 
 local LocalPlayer = Players.LocalPlayer
@@ -12,22 +14,30 @@ local NearPlane = 0.1 -- studs in front of the camera, anything closer cannot be
 local CullRadius = 6 -- studs around the root that always hold the whole body, even lying down
 local RetryDelay = 1 -- seconds between new looks at a character that is still loading
 local LookLength = 6 -- studs, how long the view direction line is
-local ArrowSize = 12 -- pixels from the tip of an off-screen arrow to its base
+local ArrowSize = 12 -- pixels from the middle of an off-screen arrow to its tip
 
-local Black = Color3.new(0, 0, 0)
-local Red, Green = Color3.fromRGB(230, 60, 60), Color3.fromRGB(90, 220, 90)
-
-local FontSizes = { Small = 13, Medium = 15, Large = 18 }
-
--- Everything is drawn with Volt's immediate drawing (https://volt.rs/docs/drawing/immediate): nothing is kept between
--- frames, a paint callback draws the frame and is done. Its draw functions only work inside that callback.
-local Immediate = DrawingImmediate
-local Fonts = (Immediate and Immediate.Fonts) or (Drawing and Drawing.Fonts) or {}
-local TextFont = Fonts.Plex or Fonts.UI or 2
-local PaintLayer = 2
+local White = Color3.new(1, 1, 1)
+local ItemColor = Color3.fromRGB(210, 210, 210) -- the held item line under a box
 
 local ChamsInflate = 1.04 -- adornments a little bigger than the limb, so they never sink into it
 local VisibleEvery = 0.12 -- seconds between line of sight checks for one character
+
+-- how close someone's aim has to pass by you, in studs, growing with the distance, for the aim warning
+local AimMiss = 4
+local AimSpread = 0.07
+
+-- what the flags column says for the way someone moves (the MoveState their client reports)
+local Stances = {
+	Crouching = "CROUCH", Running = "RUN", Swimming = "SWIM", SprintSwimming = "SWIM",
+	Climbing = "CLIMB", Sitting = "SIT",
+}
+
+local AimFlag = Color3.fromRGB(255, 90, 90)
+local LightFlag = Color3.fromRGB(255, 220, 90)
+local BinocularFlag = Color3.fromRGB(110, 215, 255)
+
+-- the attachment slots worth reading off someone else's gun
+local AttachmentSlots = { "Sight", "Barrel", "Underbarrel" }
 
 -- The R15 limbs the box is fitted to. The root part is left out: it is an invisible block around the hips that does
 -- not follow the pose, and it would make the box wider than the body.
@@ -89,45 +99,11 @@ return function(self)
 	local Entries = {}
 	local Corpses = {}
 
-	--// Draw queue
-	-- The game state is read in RenderStepped, where the characters are, and every shape for the frame is written into
-	-- this queue as the draw function's name and its arguments, in the order they are drawn (an outline before the
-	-- line it wraps). The paint callback below replays the queue. The command tables are reused frame to frame.
-	local Queue, Count = {}, 0
+	-- The shapes and labels come from Core/Esp: the game state is read in RenderStepped, where the characters are, and
+	-- every shape for the frame is queued there for the paint callback.
+	local Kit = Esp(States, Base.OnCleanup, 2)
 
-	local function Push(Kind, A, B, C, D, E, F, G, H, I)
-		Count += 1
-		local Command = Queue[Count]
-		if not Command then
-			Command = {}
-			Queue[Count] = Command
-		end
-
-		Command[1], Command[2], Command[3], Command[4], Command[5] = Kind, A, B, C, D
-		Command[6], Command[7], Command[8], Command[9], Command[10] = E, F, G, H, I
-	end
-
-	local Arity = {
-		Line = 5, Circle = 6, FilledCircle = 5, Triangle = 6, FilledTriangle = 5,
-		Rectangle = 6, FilledRectangle = 5, Text = 7, OutlinedText = 9,
-	}
-
-	if Immediate then
-		local Paint = Immediate.GetPaint(PaintLayer):Connect(function()
-			for Index = 1, Count do
-				local Command = Queue[Index]
-				local Kind = Command[1]
-				Immediate[Kind](table.unpack(Command, 2, Arity[Kind] + 1))
-			end
-		end)
-
-		Base.OnCleanup(function()
-			Count = 0
-			pcall(function()
-				Paint:Disconnect()
-			end)
-		end)
-	else
+	if not Kit.Ready then
 		warn("[Citadelle] player ESP: this executor has no DrawingImmediate, only chams will show")
 	end
 
@@ -278,7 +254,7 @@ return function(self)
 
 	--// Game state
 	-- The game's animator for a character holds what other clients sent about it: States.EquippedItem (with the
-	-- item's ItemName) and States.LookDirection. Animators.find only returns one that already exists. A destroyed
+	-- item's ItemName and the names of its Attachments), LookDirection, MoveState, Zooming, Light and Binoculars. Animators.find only returns one that already exists. A destroyed
 	-- animator is emptied with table.clear (Destroyed included), so a kept one is only trusted while it has States.
 	local function GetAnimator(Entry, Now)
 		local Kept = Entry.Animator
@@ -297,13 +273,19 @@ return function(self)
 		return Entry.Animator
 	end
 
-	local function HeldItem(Entry, Now)
+	local function DisplayName(Name)
+		local Data = ItemData and ItemData[Name]
+		return if type(Data) == "table" and Data.DisplayName then Data.DisplayName else Name
+	end
+
+	-- the item in their hands, with what is fitted to it when WithAttachments is on
+	local function HeldItem(Entry, Now, WithAttachments)
 		local Animator = GetAnimator(Entry, Now)
 		local Equipped = Animator and Animator.States and Animator.States.EquippedItem
 		local Name = type(Equipped) == "table" and Equipped.ItemName or nil
 
 		-- the item's model is put in the character's Equipped folder under the item's name
-		if not Name then
+		if not Name or Name == "" then
 			local Folder = Entry.Model:FindFirstChild("Equipped")
 			local Item = Folder and Folder:FindFirstChildWhichIsA("Model")
 			Name = Item and Item.Name
@@ -313,8 +295,73 @@ return function(self)
 			return nil
 		end
 
-		local Data = ItemData and ItemData[Name]
-		return if type(Data) == "table" and Data.DisplayName then Data.DisplayName else Name
+		local Text = DisplayName(Name)
+
+		if WithAttachments and type(Equipped) == "table" and type(Equipped.Attachments) == "table" then
+			local Fitted = {}
+			for _, Slot in AttachmentSlots do
+				local Attachment = Equipped.Attachments[Slot]
+				if type(Attachment) == "string" and Attachment ~= "" then
+					table.insert(Fitted, DisplayName(Attachment))
+				end
+			end
+
+			if #Fitted > 0 then
+				Text ..= ` [{table.concat(Fitted, ", ")}]`
+			end
+		end
+
+		return Text
+	end
+
+	-- a state that is off as false, nil or an empty string, and on as true or the name of an item
+	local function IsOn(Value)
+		return Value == true or (type(Value) == "string" and Value ~= "")
+	end
+
+	local function AddFlags(Entry, Now, Lines)
+		local Animator = GetAnimator(Entry, Now)
+		local Known = Animator and Animator.States
+		if not Known then
+			return
+		end
+
+		if Known.Zooming == true then
+			table.insert(Lines, { "AIM", AimFlag })
+		end
+
+		local Stance = Stances[Known.MoveState]
+		if Stance then
+			table.insert(Lines, { Stance, White })
+		end
+
+		if IsOn(Known.Light) then
+			table.insert(Lines, { "LIGHT", LightFlag })
+		end
+
+		if IsOn(Known.Binoculars) then
+			table.insert(Lines, { "BINOCS", BinocularFlag })
+		end
+	end
+
+	-- zoomed in, with the line of their view passing through where you stand
+	local function IsAimingAt(Entry, Now, Head, Target)
+		local Animator = GetAnimator(Entry, Now)
+		local Known = Animator and Animator.States
+		if not Known or Known.Zooming ~= true then
+			return false
+		end
+
+		local Look = Known.LookDirection
+		if typeof(Look) ~= "Vector3" or Look.Magnitude < 0.01 then
+			return false
+		end
+
+		Look = Look.Unit
+		local Offset = Target - Head.Position
+		local Along = Offset:Dot(Look)
+
+		return Along > 0 and (Offset - Look * Along).Magnitude <= math.max(AimMiss, Along * AimSpread)
 	end
 
 	local function LookDirection(Entry, Now, Head)
@@ -438,51 +485,19 @@ return function(self)
 	end
 
 	-- squad members are drawn in the squad color, keeping the see-through amount of the element's own color
+	-- the colour of whoever is being drawn when the player list marks them, over the squad's and the usual ones
+	local MarkColors = { Whitelist = Color3.fromRGB(96, 200, 120), Target = Color3.fromRGB(230, 88, 88) }
+	local Marked = nil
+
+	local function MarkOf(Player)
+		if Targeting.IsSpared(Player) then
+			return MarkColors.Whitelist
+		end
+		return if Targeting.IsPreferred(Player) then MarkColors.Target else nil
+	end
+
 	local function Pick(Squad, Settings, Color, Opacity)
-		return if Squad then Settings.SquadColor else Color, Opacity
-	end
-
-	local function DrawText(Text, Position, Color, Opacity, Settings)
-		if Settings.Outline then
-			Push("OutlinedText", Position, TextFont, Settings.TextSize, Color, Opacity, Black, Opacity, Text, true)
-		else
-			Push("Text", Position, TextFont, Settings.TextSize, Color, Opacity, Text, true)
-		end
-	end
-
-	local function Line(From, To, Color, Opacity, Thickness)
-		Push("Line", From, To, Color, Opacity, Thickness)
-	end
-
-	--// Pieces
-	-- the direction each corner's two lines run in, made once
-	local CornerAcross = { Vector2.new(1, 0), Vector2.new(-1, 0), Vector2.new(1, 0), Vector2.new(-1, 0) }
-	local CornerDown = { Vector2.new(0, 1), Vector2.new(0, 1), Vector2.new(0, -1), Vector2.new(0, -1) }
-
-	local function DrawBox(Left, Top, Right, Bottom, Color, Opacity, Style)
-		local Width, Height = Right - Left, Bottom - Top
-
-		if Style == "Corners" then
-			local Length = math.max(math.floor(math.min(Width, Height) * 0.25), 3)
-			-- the dark borders first, so the colored lines are drawn over them
-			for Index = 1, 4 do
-				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
-				local Across, Down = CornerAcross[Index], CornerDown[Index]
-				Line(Point - Across, Point + Across * (Length + 1), Black, Opacity * 0.8, 3)
-				Line(Point - Down, Point + Down * (Length + 1), Black, Opacity * 0.8, 3)
-			end
-
-			for Index = 1, 4 do
-				local Point = Vector2.new(if Index % 2 == 0 then Right else Left, if Index > 2 then Bottom else Top)
-				local Across, Down = CornerAcross[Index], CornerDown[Index]
-				Line(Point, Point + Across * Length, Color, Opacity, 1)
-				Line(Point, Point + Down * Length, Color, Opacity, 1)
-			end
-		else
-			local Position, Size = Vector2.new(Left, Top), Vector2.new(Width, Height)
-			Push("Rectangle", Position, Size, Black, Opacity * 0.8, 0, 3)
-			Push("Rectangle", Position, Size, Color, Opacity, 0, 1)
-		end
+		return Marked or (if Squad then Settings.SquadColor else Color), Opacity
 	end
 
 	-- Real health, as a share of full. The server keeps each player's health in AR2's own stat, not in the Humanoid, so
@@ -520,15 +535,6 @@ return function(self)
 		return nil
 	end
 
-	-- a bar on the left of the box, filled from the bottom, green when full and red when empty
-	local function DrawHealth(Left, Top, Bottom, Fraction)
-		local Height = Bottom - Top
-		local Fill = math.floor(Height * Fraction + 0.5)
-
-		Push("FilledRectangle", Vector2.new(Left - 6, Top - 1), Vector2.new(4, Height + 2), Black, 0.8, 0)
-		Push("FilledRectangle", Vector2.new(Left - 5, Bottom - Fill), Vector2.new(2, Fill), Red:Lerp(Green, Fraction), 1, 0)
-	end
-
 	local function JointPoint(Entry, Key)
 		local Ending = Ends[Key]
 		if Ending then
@@ -558,7 +564,7 @@ return function(self)
 			if From and To then
 				local A, B = Segment(From, To)
 				if A then
-					Line(A, B, Color, Opacity, 1)
+					Kit.Line(A, B, Color, Opacity)
 				end
 			end
 		end
@@ -569,16 +575,8 @@ return function(self)
 		local Direction = Vector2.new(Relative.X, -Relative.Y)
 		Direction = if Direction.Magnitude > 0.001 then Direction.Unit else Vector2.new(0, 1)
 
-		local Side = Vector2.new(-Direction.Y, Direction.X)
-		local Radius = math.min(HalfW, HalfH) * 0.8
-		local Centre = Vector2.new(HalfW, HalfH) + Direction * Radius
-
-		local Tip = Centre + Direction * ArrowSize
-		local Left = Centre + Side * ArrowSize * 0.6
-		local Right = Centre - Side * ArrowSize * 0.6
-
-		Push("FilledTriangle", Tip, Left, Right, Color, Opacity)
-		Push("Triangle", Tip, Left, Right, Black, Opacity * 0.8, 1)
+		local Center = Vector2.new(HalfW, HalfH) + Direction * (math.min(HalfW, HalfH) * 0.8)
+		Kit.Arrow(Center, Direction, Color, Opacity, ArrowSize)
 	end
 
 	-- whether the head (or root) can be seen from the camera, nothing but the world in between
@@ -630,7 +628,9 @@ return function(self)
 		end
 
 		local Color
-		if Squad then
+		if Marked then
+			Color = Marked
+		elseif Squad then
 			Color = Settings.SquadColor
 		elseif Settings.Rainbow then
 			Color = Settings.RainbowColor
@@ -710,16 +710,23 @@ return function(self)
 
 		local Dead = Entry.Dead
 		local Squad = not Dead and IsSquad(Entry, Now)
+		Marked = Entry.Player and MarkOf(Entry.Player) or nil
 		local Show = if Dead then Settings.Show["Dead Players"] elseif Squad then Settings.Show["Squad Members"] else Settings.Show.Enemies
 		local Distance = (Root.Position - Origin).Magnitude
 
 		Show = Show == true and Distance <= Settings.MaxDistance
 		UpdateChams(Entry, Show, Settings, Squad, Camera, Now)
 
+		Entry.Distance = Distance
+
 		if not Show or not Settings.Enabled then
 			return
 		end
 
+		local Fade = Kit.Fade(Distance, Settings.MaxDistance)
+		local Head = Entry.Named.Head
+		local Warned = Settings.Warn and not Dead and not Squad and Head ~= nil and Settings.Mine ~= nil
+			and IsAimingAt(Entry, Now, Head, Settings.Mine)
 		local Relative = Inverse * Root.Position
 		local Left, Top, Right, Bottom
 		local OffScreen = not MaybeVisible(Relative)
@@ -738,7 +745,10 @@ return function(self)
 			-- that moment rather than a box stretched across the screen.
 			if OffScreen and Settings.Arrows then
 				local Color, Opacity = Pick(Squad, Settings, Settings.ArrowColor, Settings.ArrowOpacity)
-				DrawArrow(Relative, Color, Opacity)
+				if Warned then
+					Color, Opacity = Settings.WarnColor, Settings.WarnOpacity
+				end
+				DrawArrow(Relative, Color, Opacity * Fade)
 			end
 
 			return
@@ -749,17 +759,29 @@ return function(self)
 		Right, Bottom = math.ceil(Right) + 1, math.ceil(Bottom) + 1
 		local Middle = (Left + Right) / 2
 
+		-- boxes and skeletons change color for someone aiming at you, or else for someone you can see
+		local Override
+		if Warned then
+			Override = Settings.WarnColor
+		elseif Settings.Sight and not Marked and not Squad and not Dead and CanSee(Entry, Camera, Now) then
+			Override = Settings.SightColor
+		end
+
+		if Settings.Snaplines and not Dead then
+			local Color, Opacity = Pick(Squad, Settings, Settings.SnaplineColor, Settings.SnaplineOpacity)
+			Kit.Line(Vector2.new(HalfW, HalfH * 2), Vector2.new(Middle, Bottom), Override or Color, Opacity * Fade)
+		end
+
 		if Settings.Boxes then
 			local Color, Opacity = Pick(Squad, Settings, Settings.BoxColor, Settings.BoxOpacity)
-			DrawBox(Left, Top, Right, Bottom, Color, Opacity, Settings.BoxStyle)
+			Color = Override or Color
+			Kit.Box(Left, Top, Right, Bottom, Color, Opacity * Fade, Settings.BoxStyle, Settings.BoxFill)
 		end
 
 		if Settings.Skeleton then
 			local Color, Opacity = Pick(Squad, Settings, Settings.SkeletonColor, Settings.SkeletonOpacity)
-			DrawSkeleton(Entry, Color, Opacity)
+			DrawSkeleton(Entry, Override or Color, Opacity * Fade)
 		end
-
-		local Head = Entry.Named.Head
 
 		if Settings.HeadDot and Head then
 			local Point = Inverse * Head.Position
@@ -768,7 +790,7 @@ return function(self)
 			if Depth > NearPlane then
 				local Color, Opacity = Pick(Squad, Settings, Settings.HeadDotColor, Settings.HeadDotOpacity)
 				local Radius = math.clamp(((Game.HitboxRealSizes and Game.HitboxRealSizes[Head]) or Head.Size).Y * 0.5 / Depth * Scale, 2, 60)
-				Push("Circle", ToScreen(Point), Radius, Color, Opacity, 20, 1)
+				Kit.Push("Circle", ToScreen(Point), Radius, Color, Opacity * Fade, 20, 1)
 			end
 		end
 
@@ -776,19 +798,26 @@ return function(self)
 			local From, To = Segment(Head.Position, Head.Position + LookDirection(Entry, Now, Head) * LookLength)
 			if From then
 				local Color, Opacity = Pick(Squad, Settings, Settings.LookColor, Settings.LookOpacity)
-				Line(From, To, Color, Opacity, 1)
+				Kit.Line(From, To, Color, Opacity * Fade)
 			end
+		end
+
+		-- the health bar and the text go on the sides picked in the preview on the Players tab
+		local Layout = Settings.Layout
+		local Sides = { Top = {}, Bottom = {}, Left = {}, Right = {} }
+		local Clear = { Top = 0, Bottom = 0, Left = 0, Right = 0 }
+
+		local function Add(Key, Text, Color, Opacity, Size)
+			table.insert(Sides[Layout[Key]], { Text, Color, Opacity, Size or Kit.TextSize })
 		end
 
 		if Settings.Health and not Dead then
 			-- no bar at all when the health is not known, rather than a full one that never moves
 			local Fraction = GetHealth(Entry, Model)
 			if Fraction then
-				DrawHealth(Left, Top, Bottom, Fraction)
+				Clear[Layout.Health] = Kit.Health(Left, Top, Right, Bottom, Fraction, Fade, Layout.Health)
 			end
 		end
-
-		local TextSize = Settings.TextSize
 
 		if Settings.Names then
 			local Name = if Dead then "Corpse"
@@ -796,37 +825,56 @@ return function(self)
 				else Model.Name
 
 			local Color, Opacity = Pick(Squad, Settings, Settings.NameColor, Settings.NameOpacity)
-			DrawText(Name, Vector2.new(Middle, Top - TextSize - 2), Color, Opacity, Settings)
+			Add("Name", Name, Color, Opacity * Fade)
 		end
-
-		-- the lines under the box stack downwards
-		local Below = Bottom + 2
 
 		if Settings.Distance then
-			local Text = string.format("%d studs", math.round(Distance))
-			DrawText(Text, Vector2.new(Middle, Below), Settings.TextColor, 1, Settings)
-			Below += TextSize
+			Add("Distance", string.format("%d studs", math.round(Distance)), White, Fade)
 		end
 
-		if Settings.Item and not Dead then
-			local Item = HeldItem(Entry, Now)
+		if (Settings.Item or Settings.Attachments) and not Dead then
+			local Item = HeldItem(Entry, Now, Settings.Attachments)
 			if Item then
-				DrawText(Item, Vector2.new(Middle, Below), Settings.TextColor, 1, Settings)
+				Add("Item", Item, ItemColor, Fade)
 			end
+		end
+
+		if not Dead and (Settings.Flags or Warned) then
+			local Column = {}
+			if Warned then
+				table.insert(Column, { "AIMING AT YOU", Settings.WarnColor })
+			end
+			if Settings.Flags then
+				AddFlags(Entry, Now, Column)
+			end
+
+			local Size = math.max(Kit.TextSize - 3, 11)
+			for _, Flag in Column do
+				Add("Flags", Flag[1], Flag[2], Fade, Size)
+			end
+		end
+
+		for Side, Lines in Sides do
+			Kit.Side(Side, Lines, Left, Top, Right, Bottom, Clear[Side])
 		end
 	end
 
 	--// Every frame
 	local Settings = {}
 	local Seen = {}
+	local Order = {} -- this frame's entries, farthest first so that nearer ones are drawn over them
 	local Hidden = false
+
+	local function Farthest(A, B)
+		return (A.Distance or 0) > (B.Distance or 0)
+	end
 
 	Tracker.Connection(RunService.RenderStepped:Connect(function()
 		local Enabled = States["Visuals/Players/Enabled"].Value
 		local Chams = States["Visuals/Chams/Enabled"].Value
 
 		-- the queue is rebuilt from nothing every frame
-		Count = 0
+		Kit.Begin()
 
 		if not Enabled and not Chams then
 			-- everything off: hide the chams once, then do nothing until something is switched back on
@@ -861,6 +909,7 @@ return function(self)
 		Settings.Boxes = States["Visuals/Players/Boxes"].Value
 		Settings.BoxColor, Settings.BoxOpacity = ToggleColor("Visuals/Players/Boxes")
 		Settings.BoxStyle = States["Visuals/Players/BoxStyle"].Value
+		Settings.BoxFill = States["Visuals/Players/BoxFill"].Value
 		Settings.Names = States["Visuals/Players/Names"].Value
 		Settings.NameColor, Settings.NameOpacity = ToggleColor("Visuals/Players/Names")
 		-- the Info chips: { Distance = true, ["Held Item"] = true, ["Health Bar"] = true }
@@ -868,6 +917,14 @@ return function(self)
 		Settings.Health = Info["Health Bar"] == true
 		Settings.Distance = Info.Distance == true
 		Settings.Item = Info["Held Item"] == true
+		Settings.Attachments = Info.Attachments == true
+		Settings.Flags = States["Visuals/Players/Flags"].Value
+		Settings.Sight = States["Visuals/Players/Visible"].Value
+		Settings.SightColor = States["Visuals/Players/Visible"].Color.Value
+		Settings.Warn = States["Visuals/Players/AimWarning"].Value
+		Settings.WarnColor, Settings.WarnOpacity = ToggleColor("Visuals/Players/AimWarning")
+		Settings.Snaplines = States["Visuals/Players/Snaplines"].Value
+		Settings.SnaplineColor, Settings.SnaplineOpacity = ToggleColor("Visuals/Players/Snaplines")
 		Settings.Skeleton = States["Visuals/Players/Skeleton"].Value
 		Settings.SkeletonColor, Settings.SkeletonOpacity = ToggleColor("Visuals/Players/Skeleton")
 		Settings.Arrows = States["Visuals/Players/Arrows"].Value
@@ -888,10 +945,8 @@ return function(self)
 			end
 		end
 
-		Settings.TextSize = FontSizes[States["Visuals/Players/TextSize"].Value] or FontSizes.Medium
-		Settings.Outline = States["Visuals/Players/TextOutline"].Value
 		Settings.DisplayName = States["Visuals/Players/NameSource"].Value == "Display Name"
-		Settings.TextColor = Color3.new(1, 1, 1)
+		Settings.Layout = States["Visuals/Players/Layout"].Value
 
 		Settings.Chams = Chams
 		Settings.ChamsColor, Settings.ChamsOpacity = ToggleColor("Visuals/Chams/Enabled")
@@ -910,14 +965,16 @@ return function(self)
 		local Mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 		local Origin = if Mine then Mine.Position else Camera.CFrame.Position
 		local Now = os.clock()
+		Settings.Mine = Mine and Mine.Position
 
 		table.clear(Seen)
+		table.clear(Order)
 
 		for _, Player in Players:GetPlayers() do
 			local Character = Player ~= LocalPlayer and Player.Character
 			if Character and Character.Parent then
 				Seen[Character] = true
-				Update(GetEntry(Character, Player, false), Settings, Origin, Now, Camera)
+				table.insert(Order, GetEntry(Character, Player, false))
 			end
 		end
 
@@ -925,9 +982,15 @@ return function(self)
 			for Corpse in Corpses do
 				if Corpse.Parent then
 					Seen[Corpse] = true
-					Update(GetEntry(Corpse, nil, true), Settings, Origin, Now, Camera)
+					table.insert(Order, GetEntry(Corpse, nil, true))
 				end
 			end
+		end
+
+		table.sort(Order, Farthest)
+
+		for _, Entry in Order do
+			Update(Entry, Settings, Origin, Now, Camera)
 		end
 
 		-- characters that are gone (player left, respawned, corpse cleaned up or no longer shown) lose their drawings

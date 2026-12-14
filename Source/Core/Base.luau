@@ -11,10 +11,18 @@ for name, bytes in __ICONS__ do
 end
 
 local Interface = require("@libraries/Interface")
+
+-- the version is typed in when a Beta or Release is built (Pipeline/Build.luau), other builds carry none
+local Version = _P.vers
+if Version == nil or Version == "" or Version == "v0.0.0" then
+	Version = "local build"
+end
+
 local Window = Interface.new({
 	Title = "Citadelle",
 	Script = "Citadelle",
-	Build = _P.cfg,
+	Build = `{_P.cfg} {Version}`,
+	Version = `{Version} ({_P.cfg}), built {_P.genDate}`,
 	Theme = "Slate",
 	Logo = Icons.logo,
 	TintLogo = true,
