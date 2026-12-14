@@ -30,7 +30,7 @@ Join **Apocalypse Rising 2** and run this in your executor:
 loadstring(game:HttpGet("https://github.com/wis-hh/citadelle/releases/latest/download/Release.luau"))()
 ```
 
-| | |
+| Good to know | |
 |---|---|
 | ⏳ **Loading** | It waits for your first spawn, then asks before anything is loaded |
 | ⌨️ **Menu** | <kbd>Right Shift</kbd> opens and closes it (you can change the key) |
