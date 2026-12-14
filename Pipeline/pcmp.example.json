@@ -1,0 +1,35 @@
+{
+	"openComposedOutput": false,
+	"deployment": {
+		"enabled": false
+	},
+	"buildConfigs": [
+		{
+			"name": "Debug",
+			"promptVersion": false,
+			"promptDeploy": false,
+			"frame": "Pipeline/Frame.luau",
+			"darkluaConfig": "Pipeline/.darklua_debug.json",
+			"input": "Source/main.luau",
+			"output": "Build/Debug.luau"
+		},
+		{
+			"name": "Beta",
+			"promptVersion": true,
+			"promptDeploy": false,
+			"frame": "Pipeline/Frame.luau",
+			"darkluaConfig": "Pipeline/.darklua.json",
+			"input": "Source/main.luau",
+			"output": "Build/Beta.luau"
+		},
+		{
+			"name": "Release",
+			"promptVersion": true,
+			"promptDeploy": false,
+			"frame": "Pipeline/Frame.luau",
+			"darkluaConfig": "Pipeline/.darklua.json",
+			"input": "Source/main.luau",
+			"output": "Build/Release.luau"
+		}
+	]
+}
