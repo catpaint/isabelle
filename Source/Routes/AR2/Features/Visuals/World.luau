@@ -5,7 +5,7 @@ local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
 local States = Base.Flags
 
-local Bright = Color3.fromRGB(178, 178, 178)
+local White = Color3.new(1, 1, 1)
 
 -- The game's Lighting library writes Lighting, its ColorCorrection, SunRays, Bloom, Atmosphere and the terrain Clouds
 -- from a Heartbeat stepper (every frame on Ultra, down to every 10s on Low). The water check writes WaterBlur and
@@ -246,16 +246,155 @@ return function(self)
 	end)
 
 	--@ everything written over the game
+	local Switches = {
+		"World/Fullbright", "World/NoShadows", "World/CustomTime", "World/NoFog", "World/Fog/Custom", "World/SkyColor",
+		"World/NoClouds", "World/Clouds/Custom", "World/NoSunMoon", "World/ColorTint", "World/NoBlur", "World/NoBloom",
+		"World/NoSunRays", "World/NoWater", "World/NoDamageFlash", "World/FOV/Enabled",
+	}
+	-- sliders that do something on their own, 0 leaves the game's value alone
+	local Amounts = { "World/Exposure", "World/Brightness", "World/Contrast", "World/Saturation" }
+
+	local function AnythingOn()
+		for _, Flag in Switches do
+			if States[Flag].Value then
+				return true
+			end
+		end
+		for _, Flag in Amounts do
+			if States[Flag].Value ~= 0 then
+				return true
+			end
+		end
+		return false
+	end
+
+	-- A property is set once a frame, so everything that touches one is folded into its single write: Fullbright
+	-- first (by its strength), then the slider on top
+	local function Light(Correction)
+		local Full = States["World/Fullbright"]
+		local Strength = if Full.Value then States["World/Fullbright/Strength"].Value / 100 else 0
+		local Exposure = States["World/Exposure"].Value
+
+		if Full.Value then
+			local Color = Full.Color.Value
+			local function Lit(Original)
+				return Original:Lerp(Color, Strength)
+			end
+
+			Set(Lighting, "Ambient", Lit)
+			Set(Lighting, "OutdoorAmbient", Lit)
+			Set(Lighting, "Brightness", function(Original)
+				return math.max(Original, 2 * Strength)
+			end)
+		end
+
+		if Full.Value or Exposure ~= 0 then
+			Set(Lighting, "ExposureCompensation", function(Original)
+				return Original + (math.max(Original, 0) - Original) * Strength + Exposure
+			end)
+		end
+
+		if not Correction then
+			return
+		end
+
+		local Brightness = States["World/Brightness"].Value
+		local Contrast = States["World/Contrast"].Value
+		local Saturation = States["World/Saturation"].Value
+		local Tint = States["World/ColorTint"]
+
+		-- a dark grade darkens the night as much as the light does, so Fullbright lifts it too
+		if Full.Value or Brightness ~= 0 then
+			Set(Correction, "Brightness", function(Original)
+				return Original + (math.max(Original, 0) - Original) * Strength + Brightness
+			end)
+		end
+
+		if Full.Value or Contrast ~= 0 then
+			Set(Correction, "Contrast", function(Original)
+				return Original + (math.min(Original, 0) - Original) * Strength + Contrast
+			end)
+		end
+
+		if Full.Value or Tint.Value then
+			Set(Correction, "TintColor", function(Original)
+				return if Tint.Value then Tint.Color.Value else Original:Lerp(White, Strength)
+			end)
+		end
+
+		if Saturation ~= 0 then
+			Set(Correction, "Saturation", function(Original)
+				return math.clamp(Original + Saturation, -1, 1)
+			end)
+		end
+	end
+
+	local function Sky()
+		local Atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
+		local NoFog = States["World/NoFog"].Value
+
+		if NoFog then
+			Set(Lighting, "FogEnd", 1e6)
+			Set(Lighting, "FogStart", 1e6)
+		end
+
+		if Atmosphere then
+			if NoFog then
+				Set(Atmosphere, "Density", 0)
+				Set(Atmosphere, "Haze", 0)
+			elseif States["World/Fog/Custom"].Value then
+				Set(Atmosphere, "Density", States["World/Fog/Density"].Value / 100)
+				Set(Atmosphere, "Haze", States["World/Fog/Haze"].Value)
+			end
+
+			local Tint = States["World/SkyColor"]
+			if Tint.Value then
+				Set(Atmosphere, "Color", Tint.Color.Value)
+				Set(Atmosphere, "Decay", Tint.Color.Value)
+			end
+		end
+
+		local Clouds = workspace.Terrain:FindFirstChildOfClass("Clouds")
+		if Clouds then
+			local Custom = States["World/Clouds/Custom"]
+			if States["World/NoClouds"].Value then
+				Set(Clouds, "Enabled", false)
+			elseif Custom.Value then
+				Set(Clouds, "Enabled", true)
+				Set(Clouds, "Cover", States["World/Clouds/Cover"].Value / 100)
+				Set(Clouds, "Density", States["World/Clouds/Density"].Value / 100)
+				Set(Clouds, "Color", Custom.Color.Value)
+			end
+		end
+
+		-- the game swaps the sky with the area, the one left behind is put back by ReleaseStale
+		if States["World/NoSunMoon"].Value then
+			local Box = Lighting:FindFirstChildOfClass("Sky")
+			if Box then
+				Set(Box, "CelestialBodiesShown", false)
+			end
+		end
+	end
+
+	-- Being hit adds a grade and a blur of its own that fade out (Classes/Characters.lua damageEffect). Neither is
+	-- named, so they carry the class's default name, which for the grade is also the name of the game's own one
+	local DamageNames = {
+		ColorCorrectionEffect = { ColorCorrection = true, ColorCorrectionEffect = true },
+		BlurEffect = { Blur = true, BlurEffect = true },
+	}
+
+	local function DisableDamageFlash(Correction)
+		for _, Child in Lighting:GetChildren() do
+			local Names = DamageNames[Child.ClassName]
+			if Names and Names[Child.Name] and Child ~= Correction then
+				Disable(Child)
+			end
+		end
+	end
+
 	RunService:BindToRenderStep("Citadelle Lighting", Enum.RenderPriority.Last.Value, function()
 		-- nothing on and nothing written by an earlier frame: the common case costs a few reads
-		if next(Overrides) == nil and not PinnedTime
-			and not States["World/Fullbright"].Value and not States["World/NoFog"].Value
-			and not States["World/NoShadows"].Value and not States["World/NoClouds"].Value
-			and not States["World/CustomTime"].Value and not States["World/SkyColor"].Value
-			and States["World/Saturation"].Value == 0 and not States["World/NoBlur"].Value
-			and not States["World/NoBloom"].Value and not States["World/NoSunRays"].Value
-			and not States["World/NoWater"].Value and not States["World/FOV/Enabled"].Value
-		then
+		if next(Overrides) == nil and not PinnedTime and not AnythingOn() then
 			return
 		end
 
@@ -266,45 +405,14 @@ return function(self)
 			pcall(UpdateTime)
 		end
 
-		local Atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
+		-- the game's own grade is the first of that name, anything added later comes after it
 		local Correction = Lighting:FindFirstChild("ColorCorrection")
 
-		if States["World/Fullbright"].Value then
-			Set(Lighting, "Ambient", Bright)
-			Set(Lighting, "OutdoorAmbient", Bright)
-			Set(Lighting, "Brightness", function(Original)
-				return math.max(Original, 2)
-			end)
-			Set(Lighting, "ExposureCompensation", function(Original)
-				return math.max(Original, 0)
-			end)
-
-			if Correction then
-				Set(Correction, "Brightness", function(Original)
-					return math.max(Original, 0)
-				end)
-			end
-		end
-
-		if States["World/NoFog"].Value then
-			Set(Lighting, "FogEnd", 1e6)
-			Set(Lighting, "FogStart", 1e6)
-
-			if Atmosphere then
-				Set(Atmosphere, "Density", 0)
-				Set(Atmosphere, "Haze", 0)
-			end
-		end
+		Light(Correction)
+		Sky()
 
 		if States["World/NoShadows"].Value then
 			Set(Lighting, "GlobalShadows", false)
-		end
-
-		if States["World/NoClouds"].Value then
-			local Clouds = workspace.Terrain:FindFirstChildOfClass("Clouds")
-			if Clouds then
-				Set(Clouds, "Enabled", false)
-			end
 		end
 
 		-- the game pins its own time, this only covers the static configs that ignore it
@@ -312,21 +420,12 @@ return function(self)
 			Set(Lighting, "ClockTime", PinnedTime / 60)
 		end
 
-		local Tint = States["World/SkyColor"]
-		if Tint.Value and Atmosphere then
-			Set(Atmosphere, "Color", Tint.Color.Value)
-			Set(Atmosphere, "Decay", Tint.Color.Value)
-		end
-
-		local Saturation = States["World/Saturation"].Value
-		if Saturation ~= 0 and Correction then
-			Set(Correction, "Saturation", function(Original)
-				return math.clamp(Original + Saturation, -1, 1)
-			end)
-		end
-
 		if States["World/NoBlur"].Value or States["World/NoBloom"].Value or States["World/NoSunRays"].Value then
 			DisableEffects()
+		end
+
+		if States["World/NoDamageFlash"].Value then
+			DisableDamageFlash(Correction)
 		end
 
 		if States["World/NoWater"].Value then

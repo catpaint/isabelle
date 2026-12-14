@@ -109,6 +109,8 @@ return function(self)
 		return true
 	end
 
+	local HoppedAt = 0 -- os.clock() of the last bunny hop
+
 	--// per character
 	-- MoveSpeedSpring:StepTo is given the walk speed the logic step worked out, right before the physics step writes it
 	-- to the humanoid, so that is where the speed is changed. The game's checks allow up to 30, and nothing here goes over
@@ -497,6 +499,32 @@ return function(self)
 
 		Boosting = SprintShooting(Character)
 			or States["Misc/Actions/AimSprint"].Value and Character.Zooming and SprintWanted and Moving
+
+		--// bunny hop
+		-- Jump held: the game's own jump is asked for again as soon as you are back on your feet, without the pause it
+		-- puts between jumps. Speed is whatever you were walking or sprinting at, which the game keeps through the air.
+		-- Seats, ladders and vaults are left alone: there the jump key gets you out, or does nothing.
+		if States["Misc/Actions/BunnyHop"].Value and not Game.FreeCamActive and not Busy and not Menu
+			and not (Character.Mounting or Character.Vaulting or Character.Rubberbanding)
+			and not UserInputService:GetFocusedTextBox() and IsDown(Binds.Jump.Key)
+		then
+			local State = Character.Humanoid:GetState()
+			local Standing = State == Enum.HumanoidStateType.Running
+				or State == Enum.HumanoidStateType.RunningNoPhysics
+				or State == Enum.HumanoidStateType.Landed
+
+			-- the short wait covers the frames where the humanoid has not left the ground yet
+			if Standing and os.clock() - HoppedAt > 0.2 then
+				HoppedAt = os.clock()
+				Character.JumpDebounce = 0
+				Character.JumpCharges = 0
+
+				local Ok, Problem = pcall(Character.Actions.Jump, Character, "Begin")
+				if not Ok then
+					warn("[Citadelle] bunny hop: " .. tostring(Problem))
+				end
+			end
+		end
 
 		--// jump
 		-- the pause between jumps and the longer one after three in a fight
