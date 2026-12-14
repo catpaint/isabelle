@@ -114,7 +114,7 @@ return function(self)
 		Section:Slider({
 			Name = "Max Distance",
 			Min = 100,
-			Max = 3000,
+			Max = 10000,
 			Default = 1000,
 			Suffix = "st",
 			Tooltip = "Players further away are not drawn.",

@@ -81,8 +81,6 @@ return function(self)
 			Flag = "Combat/Guns/Manipulation",
 		})
 		Section:Slider({ Name = "Shift", Min = 1.5, Max = 10.5, Default = 4.5, Decimals = 1, Suffix = "st", Flag = "Combat/Guns/ManipulationRange", DependsOn = Manipulation })
-		local Burst = Section:Toggle({ Name = "Burst Fire", Default = false, Description = "Fires several bullets for each shot, each using a round. The server may drop the extra ones.", Flag = "Combat/Guns/Burst" })
-		Section:Slider({ Name = "Shots", Min = 2, Max = 5, Default = 2, Flag = "Combat/Guns/BurstShots", DependsOn = Burst })
 		Section:Toggle({
 			Name = "All Fire Modes",
 			Default = false,

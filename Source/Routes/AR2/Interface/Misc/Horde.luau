@@ -55,7 +55,7 @@ return function(self)
 			Name = "Freeze",
 			Default = false,
 			KeybindName = "Zombie Freeze",
-			Description = "Takes all the speed off zombies in range every frame.",
+			Description = "Anchors every zombie in range. Ones the server controls only freeze on your screen.",
 			Flag = "Misc/Horde/Freeze",
 		})
 	end

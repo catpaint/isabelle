@@ -62,6 +62,31 @@ return function(self)
 	local Held = nil -- { Until, Target, Entries = { { Root, Offset } } } while sent zombies are kept on someone
 	local Warned = false
 
+	-- Freeze anchors the zombie's root part, which holds the whole model and makes the game play its idle animation.
+	-- Anchoring is not sent to the server: a zombie this client owns stops for everyone, one the server owns only stops
+	-- on this screen.
+	local Frozen = {} -- [Root] = { Anchored, Owned } as it was before
+	local Released = {} -- [Root] = until when Freeze leaves a zombie alone, so that a send can move it
+	local Everyone = {} -- every zombie in range, whoever owns it, for Freeze
+
+	local function Thaw(Root)
+		local Was = Frozen[Root]
+		if Was then
+			Frozen[Root] = nil
+			pcall(function()
+				Root.Anchored = Was.Anchored
+			end)
+		end
+	end
+
+	local function ThawAll()
+		for Root in Frozen do
+			Thaw(Root)
+		end
+		table.clear(Released)
+		table.clear(Everyone)
+	end
+
 	local function MyRoot()
 		local Character = LocalPlayer.Character
 		return Character and Character:FindFirstChild("HumanoidRootPart")
@@ -93,7 +118,13 @@ return function(self)
 					local Distance = (Root.Position - Origin).Magnitude
 
 					if Distance <= Range then
-						local Mine = Owned(Root)
+						-- an anchored part has no owner to ask about, so a frozen one keeps the answer from before
+						local Mine
+						if Frozen[Root] then
+							Mine = Frozen[Root].Owned
+						else
+							Mine = Owned(Root)
+						end
 
 						if not (OnlyOwned and Mine == false) then
 							table.insert(Found, { Model = Model, Root = Root, Owned = Mine, Distance = Distance })
@@ -164,6 +195,8 @@ return function(self)
 			local Angle = Index / Count * math.pi * 2
 			local Offset = Vector3.new(math.cos(Angle) * Spread, 0, math.sin(Angle) * Spread)
 
+			Thaw(Entry.Root)
+			Released[Entry.Root] = os.clock() + 0.5
 			Entry.Root.CFrame = Entry.Root.CFrame.Rotation + Theirs.Position + Offset
 			Settle(Entry.Root)
 
@@ -233,6 +266,10 @@ return function(self)
 		local Orbit = States["Misc/Horde/Orbit"].Value
 		local Freeze = States["Misc/Horde/Freeze"].Value
 
+		if not Freeze and next(Frozen) then
+			ThawAll()
+		end
+
 		if not (Held or Orbit or Freeze) then
 			Warned = false
 			return
@@ -247,6 +284,21 @@ return function(self)
 			LastRefresh = Now
 			Near = Gather(Mine.Position, States["Misc/Horde/OnlyOwned"].Value)
 			Warn(Near)
+
+			if Freeze then
+				Everyone = Gather(Mine.Position, false)
+
+				-- the ones that left the range, got buried or are gone are let go
+				local Listed = {}
+				for _, Entry in Everyone do
+					Listed[Entry.Root] = true
+				end
+				for Root in Frozen do
+					if not Listed[Root] then
+						Thaw(Root)
+					end
+				end
+			end
 		end
 
 		-- the ones sent to a player stay on them, nothing below touches those
@@ -294,10 +346,23 @@ return function(self)
 			end
 		end
 
+		-- the ones being moved have to be loose, or the move is not sent to the server
+		for Root in Busy do
+			Thaw(Root)
+		end
+
 		if Freeze then
-			for _, Entry in Near do
-				if Entry.Root.Parent and not Busy[Entry.Root] then
-					Settle(Entry.Root)
+			for _, Entry in Everyone do
+				local Root = Entry.Root
+
+				if Root.Parent and not Busy[Root] and (Released[Root] or 0) <= Now then
+					if not Frozen[Root] then
+						Released[Root] = nil
+						Frozen[Root] = { Anchored = Root.Anchored, Owned = Entry.Owned }
+						Settle(Root)
+					end
+
+					Root.Anchored = true
 				end
 			end
 		end
@@ -308,6 +373,7 @@ return function(self)
 		Game.HordeCheck = nil
 		Game.HordeFocus = nil
 		Held = nil
+		ThawAll()
 		table.clear(Near)
 	end)
 end

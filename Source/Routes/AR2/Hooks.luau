@@ -637,30 +637,6 @@ return function(self)
 	do --@ silent aim and always suppressed, both change what the game is given for one shot
 		local Fire
 
-		-- Burst Fire: the same shot again, each with its own round out of the magazine and its own packet, as fireBullet
-		-- does it (Abstracts/ItemInitializers/Firearm). The server has the gun's fire rate and may drop the extra ones.
-		local function Burst(self, Arguments)
-			if not States["Combat/Guns/Burst"].Value then
-				return
-			end
-
-			local Gun = Arguments[3]
-
-			for _ = 2, States["Combat/Guns/BurstShots"].Value do
-				local Loaded = Gun.Attachments and Gun.Attachments.Ammo
-
-				if Gun.FireConfig.InternalMag and (Gun.WorkingAmount or 0) >= 1 then
-					Gun.WorkingAmount -= 1
-				elseif Loaded and Loaded.WorkingAmount >= 1 then
-					Loaded.WorkingAmount -= 1
-				else
-					return
-				end
-
-				NoteShot(Fire(self, table.unpack(Arguments, 1, Arguments.n)), Gun, Arguments[4])
-			end
-		end
-
 		Fire = Hooks.new(Bullets.Fire, function(self, ...)
 			local Rage = States["Combat/Rage/Enabled"].Value
 			local Silent = States["Combat/Silent/Enabled"].Value or Rage
@@ -673,7 +649,6 @@ return function(self)
 				local Seed = Fire(self, ...)
 				local _, _, Gun, Origin = ...
 				NoteShot(Seed, Gun, Origin)
-				Burst(self, table.pack(...))
 
 				return Seed
 			end
@@ -714,10 +689,6 @@ return function(self)
 			local Results = table.pack(pcall(Fire, self, table.unpack(Arguments, 1, Arguments.n)))
 			if Results[1] then
 				NoteShot(Results[2], Arguments[3], Arguments[4])
-				local Ok, Error = pcall(Burst, self, Arguments)
-				if not Ok then
-					warn("[Citadelle] burst fire:", Error)
-				end
 			end
 
 			if Suppress and type(Gun) == "table" then
