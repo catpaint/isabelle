@@ -24,6 +24,7 @@ end
 local SightParams = RaycastParams.new()
 SightParams.FilterType = Enum.RaycastFilterType.Exclude
 local SightIgnoring = nil
+local SightVehicle = nil
 
 --@ public
 -- What the menu's player list has marked, by UserId: { Whitelist = true } people are never picked as a target, and
@@ -49,13 +50,14 @@ function Targeting.Allowed(Player: Player?, Character: Model): boolean
 	return not Targeting.IsSpared(Player, Character)
 end
 
+-- Targeting.Vehicle is what you are sitting in, set by the game's route: it is never in the way of your own sight
 function Targeting.IsVisible(Player: Player?, Character: Model, Part: BasePart): boolean
 	local Origin = workspace.CurrentCamera.CFrame.Position
 
 	local Mine = LocalPlayer.Character
-	if Mine ~= SightIgnoring then
-		SightIgnoring = Mine
-		SightParams.FilterDescendantsInstances = { Mine }
+	if Mine ~= SightIgnoring or Targeting.Vehicle ~= SightVehicle then
+		SightIgnoring, SightVehicle = Mine, Targeting.Vehicle
+		SightParams.FilterDescendantsInstances = { Mine, Targeting.Vehicle }
 	end
 
 	local Result = workspace:Raycast(Origin, Part.Position - Origin, SightParams)

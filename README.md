@@ -54,8 +54,8 @@
 
 ### 🏃 Movement
 
-- Free Cam, Spider, Anti Aim, Fake Lag and Spin Bot
-- Sprint and aim options, Bunny Hop, instant vault and climb, Equip On Ladders and fast use
+- Fly, Free Cam, Spider, Anti Aim, Fake Lag and Spin Bot
+- Sprint and aim options, Bunny Hop, instant vault and climb, equipping on ladders and in seats, shooting a carried gun without taking it out and fast use
 - Spectate, teleport to a player or vehicle, and respawn options
 
 ### 🎒 Vehicles, zombies and looting

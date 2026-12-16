@@ -156,12 +156,15 @@ return function(self)
 		end
 
 		Warned = true
-		Base.Notify({
-			Text = if Unknown
-				then "Cannot tell who owns the zombies near you, so they move on your screen at least"
-				else "The server owns every zombie near you, they only move on your screen",
-			Icon = "info",
-		})
+
+		local Text = "The server owns every zombie near you, they only move on your screen"
+		if Unknown then
+			Text = "Cannot tell who owns the zombies near you, so they move on your screen at least"
+		elseif States["Misc/Horde/OnlyOwned"].Value then
+			Text = "The server owns every zombie near you, so Only Owned leaves them where they are"
+		end
+
+		Base.Notify({ Text = Text, Icon = "info" })
 	end
 
 	--// Send zombies to a player
@@ -282,11 +285,22 @@ return function(self)
 
 		if Now - LastRefresh >= RefreshEvery then
 			LastRefresh = Now
-			Near = Gather(Mine.Position, States["Misc/Horde/OnlyOwned"].Value)
-			Warn(Near)
+			-- the warning is given from every zombie in range, the ones Only Owned leaves out included
+			local All = Gather(Mine.Position, false)
+			Warn(All)
+
+			Near = All
+			if States["Misc/Horde/OnlyOwned"].Value then
+				Near = {}
+				for _, Entry in All do
+					if Entry.Owned ~= false then
+						table.insert(Near, Entry)
+					end
+				end
+			end
 
 			if Freeze then
-				Everyone = Gather(Mine.Position, false)
+				Everyone = All
 
 				-- the ones that left the range, got buried or are gone are let go
 				local Listed = {}

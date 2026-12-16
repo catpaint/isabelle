@@ -38,13 +38,25 @@ return function(self)
 		Section:Toggle({ Name = "Bunny Hop", Default = false, KeybindName = "Bunny Hop", Description = "Hold jump to keep jumping, with no pause between jumps. The server may count them.", Warning = true, Flag = "Misc/Actions/BunnyHop" })
 		Section:Toggle({ Name = "No Jump Cooldown", Default = false, Description = "No pause between jumps, also not the longer one in a fight. The server may count them.", Warning = true, Flag = "Misc/Actions/NoJumpCooldown" })
 		Section:Toggle({ Name = "Inventory Move", Default = false, Description = "Walk, sprint and jump with the inventory open. The server may notice movement while a menu is up.", Warning = true, Flag = "Misc/Actions/InventoryMove" })
-		Section:Toggle({ Name = "Instant Vault", Default = false, Description = "Vaults and ledge climbs finish much faster.", Warning = true, Flag = "Misc/Actions/InstantVault" })
+		Section:Toggle({ Name = "Instant Vault",Default = false, Description = "Vaults and ledge climbs finish much faster.", Warning = true, Flag = "Misc/Actions/InstantVault" })
 		Section:Toggle({ Name = "Instant Climb", Default = false, Description = "Snaps onto and off ladders. Climbing speed stays the same.", Warning = true, Flag = "Misc/Actions/InstantClimb" })
-		Section:Toggle({ Name = "Equip On Ladders", Default = false, Description = "Take out, use and aim your items while climbing, and keep the one in your hands when you get on. The server may refuse.", Warning = true, Flag = "Misc/Actions/LadderEquip" })
+		Section:Toggle({ Name = "Ladder And Seat Equip", Default = false, Description = "Keeps what you hold when you get on a ladder or into a vehicle, and lets you take out, use, aim and reload there. The server may refuse what you take out or reload there; a gun already in your hands is the safest.", Warning = true, Flag = "Misc/Actions/LadderEquip" })
 		Section:Toggle({ Name = "Use While Falling", Default = false, Description = "Falling no longer cancels reloads and consumables.", Flag = "Misc/Actions/UseFalling" })
 		Section:Toggle({ Name = "No Swim Limits", Default = false, Description = "Water is treated as ground: shoot, aim and use items in it. Others see you walk, and the server may refuse.", Warning = true, Flag = "Misc/Actions/NoSwim" })
 		local Fast = Section:Toggle({ Name = "Fast Use", Default = false, Description = "Food, drinks and medical items finish sooner. The server may refuse one used too fast, so start low.", Flag = "Misc/Actions/FastUse" })
 		Section:Slider({ Name = "Use Speed", Min = 1.1, Max = 4, Default = 1.5, Decimals = 1, Suffix = "x", Flag = "Misc/Actions/FastUseSpeed", DependsOn = Fast })
+	end
+
+	--@ fly
+	do
+		local Section = Tab:Section({ Name = "Fly", Icon = "globe", Side = 2, Description = "Move where you look. Jump goes up, Left Ctrl goes down, Shift is faster." })
+
+		local Fly = Section:Toggle({ Name = "Fly", Default = false, KeybindName = "Fly", Description = "Turning it off in the air sets you down slowly. The server may move you back, or count the fall.", Warning = true, Flag = "Misc/Fly/Enabled" })
+		Section:Slider({ Name = "Speed", Min = 10, Max = 2000, Default = 16, Suffix = " st/s", Flag = "Misc/Fly/Speed", DependsOn = Fly })
+		Section:Slider({ Name = "Shift Multiplier", Min = 1.5, Max = 6, Default = 3, Decimals = 1, Suffix = "x", Flag = "Misc/Fly/Boost", DependsOn = Fly })
+		Section:Slider({ Name = "Max Height", Min = 5, Max = 10000, Default = 40, Suffix = " st", Tooltip = "Studs above the ground below you.", Flag = "Misc/Fly/Height", DependsOn = Fly })
+		Section:Toggle({ Name = "Ignore Rubberband", Default = true, Description = "Keeps what you hold and lets you keep moving while the server says you are rubberbanding. It can still move you.", Flag = "Misc/Fly/IgnoreRubberband", DependsOn = Fly })
+		Section:Toggle({ Name = "Report Ground Position", Default = false, Description = "Tells the server you are on the ground under where you fly. Try it if you keep being rubberbanded, it may also make it worse.", Flag = "Misc/Fly/ReportGround", DependsOn = Fly })
 	end
 
 	--@ more likely to be noticed
@@ -158,7 +170,7 @@ return function(self)
 				Base.Window:Dialog({
 					Title = "Teleport",
 					Text = "To get you there, this kills you first (it keeps trying until the fall counts), and you lose what you carry. "
-						.. "Once you have respawned you are taken to where the player is. Respawn yourself if you are not on Fast Respawn.",
+						.. "Once you have respawned you are taken to where the player is. Respawn yourself if you are not on Instant Respawn.",
 					Confirm = "Kill And Teleport",
 					Cancel = "Cancel",
 					Callback = function(Accepted)
@@ -247,19 +259,19 @@ return function(self)
 		local Section = Tab:Section({ Name = "Respawn", Icon = "reset", Side = 1 })
 
 		local Fast = Section:Toggle({
-			Name = "Fast Respawn",
+			Name = "Instant Respawn",
 			Default = false,
-			Description = "Skips the death screen: after a short look at your body you respawn on your own.",
+			Description = "Replaces the death screen: you respawn as soon as you die, looking at your body until you are back. You do not see who killed you, and how soon you return is up to the server.",
 			Flag = "Misc/FastRespawn",
 		})
 		Fast:Settings():Slider({
 			Name = "Death Camera",
 			Min = 0,
 			Max = 5,
-			Default = 1.5,
+			Default = 0,
 			Decimals = 1,
 			Suffix = " s",
-			Tooltip = "How long the camera stays on your body before you respawn. The game's own is 10 seconds.",
+			Tooltip = "How long you stay on your body before the respawn is asked for. 0 asks the moment you die.",
 			Flag = "Misc/FastRespawn/Delay",
 		})
 

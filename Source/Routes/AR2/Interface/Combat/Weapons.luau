@@ -12,6 +12,57 @@ return function(self)
 	do
 		local Section = Tab:Section({ Name = "Gun Mods", Icon = "bullet", Side = 1 })
 
+		Section:Toggle({
+			Name = "Shoot From Inventory",
+			Default = false,
+			KeybindName = "Shoot From Inventory",
+			Description = "With no gun in your hands, the fire button shoots a gun you carry without taking it out. A melee weapon still swings. The server may refuse these shots.",
+			Warning = true,
+			Flag = "Combat/Guns/FromInventory",
+		})
+		local LoadTargets = Section:Toggle({
+			Name = "Load Far Targets",
+			Default = false,
+			Description = "Shooting at someone far away builds the map around them and draws their character as if near, for a while. How often the server updates where they are is up to it.",
+			Flag = "Combat/Guns/LoadTargets",
+		})
+		LoadTargets:Settings():Slider({
+			Name = "Keep Loaded",
+			Min = 5,
+			Max = 60,
+			Default = 15,
+			Suffix = " s",
+			Tooltip = "How long after your last shot at them.",
+			Flag = "Combat/Guns/LoadTargets/Time",
+		})
+		Section:Toggle({
+			Name = "Explain Far Shots",
+			Default = false,
+			Description = "After a shot at someone far away, says where the bullet goes: on them, stopped short, out of range, or passing under or beside them.",
+			Flag = "Combat/Guns/ExplainShots",
+		})
+		local LongRange = Section:Toggle({
+			Name = "Longer Bullet Range",
+			Default = false,
+			Description = "Lets your bullets fly past the game's own limit. The server can refuse a hit from that far, and may notice it.",
+			Warning = true,
+			Flag = "Combat/Guns/LongRange",
+		})
+		LongRange:Settings():Toggle({
+			Name = "Aim Far Shots",
+			Default = true,
+			Description = "Shoot close to someone over 250 studs away and the bullet gets the drop, lead and no spread it needs to reach them.",
+			Flag = "Combat/Guns/LongRange/Aim",
+		})
+		LongRange:Settings():Slider({
+			Name = "Range",
+			Min = 2000,
+			Max = 10000,
+			Default = 6000,
+			Suffix = " st",
+			Tooltip = "How far a bullet flies before it ends.",
+			Flag = "Combat/Guns/LongRange/Distance",
+		})
 		local NoRecoil = Section:Toggle({
 			Name = "No Recoil",
 			Default = false,
@@ -46,15 +97,53 @@ return function(self)
 		local Instant = Section:Toggle({
 			Name = "Instant Hit",
 			Default = false,
-			Description = "Bullets land on the next frame instead of flying, with the same drop. The impact, flinch and sounds are instant on your side.",
+			Description = "Bullets hit sooner. Pick how below.",
 			Flag = "Combat/Guns/InstantHit",
 		})
-		Section:Toggle({
+		local Method = Section:Segmented({
+			Name = "Method",
+			Options = { "Delayed Packet", "Server Time", "Bullet Velocity" },
+			Default = "Delayed Packet",
+			Tooltip = "Delayed Packet: lands at once on your screen, the server is told later. Server Time: lands at once and is sent at once, stamped as fired earlier. Bullet Velocity: a faster bullet, sent as it lands.",
+			Flag = "Combat/Guns/InstantMode",
+			DependsOn = Instant,
+		})
+		local function Delayed()
+			return Instant.Value and Method.Value == "Delayed Packet"
+		end
+
+		local Match = Section:Toggle({
 			Name = "Match Travel Time",
 			Default = true,
 			Description = "Holds the hit back from the server until the bullet would really have got there, so it does not arrive too fast. Damage numbers and the kill come that much later, the impact on your screen does not.",
 			Flag = "Combat/Guns/InstantDelay",
-			DependsOn = Instant,
+			DependsOn = Delayed,
+		})
+		Section:Slider({
+			Name = "Travel Time",
+			Min = 10,
+			Max = 100,
+			Default = 100,
+			Suffix = "%",
+			Tooltip = "How much of the flight the hit is held for, or with Server Time how far back the shot is stamped. The server may refuse a hit with too little.",
+			Flag = "Combat/Guns/InstantDelay/Share",
+			-- a plain DependsOn = Match would leave it up with its toggle hidden
+			DependsOn = function()
+				return (Delayed() and Match.Value) or (Instant.Value and Method.Value == "Server Time")
+			end,
+		})
+		Section:Slider({
+			Name = "Velocity",
+			Min = 1.5,
+			Max = 10,
+			Default = 3,
+			Decimals = 1,
+			Suffix = "x",
+			Tooltip = "How many times the gun's own bullet speed. The server may refuse a hit that arrives too fast, so start low.",
+			Flag = "Combat/Guns/InstantVelocity",
+			DependsOn = function()
+				return Instant.Value and Method.Value == "Bullet Velocity"
+			end,
 		})
 		local Wallbang = Section:Toggle({
 			Name = "Wallbang",
@@ -73,7 +162,7 @@ return function(self)
 		local Manipulation = Section:Toggle({
 			Name = "Manipulation",
 			Default = false,
-			Description = "With silent aim on a covered target, the shot starts beside or above you, where the way is clear. Turn off the Visible Only check. The server may refuse the origin.",
+			Description = "When a silent aim shot is blocked, it starts beside, above or below your head, where the way is clear. Targets behind cover it can reach are picked too. The server may refuse it.",
 			Flag = "Combat/Guns/Manipulation",
 		})
 		Section:Slider({ Name = "Shift", Min = 1.5, Max = 10.5, Default = 4.5, Decimals = 1, Suffix = "st", Flag = "Combat/Guns/ManipulationRange", DependsOn = Manipulation })
@@ -88,12 +177,6 @@ return function(self)
 			Default = false,
 			Tooltip = "No tracer and a quieter sound on your screen.",
 			Flag = "Combat/Guns/Suppressed",
-		})
-		Section:Toggle({
-			Name = "Vehicle Equip",
-			Default = false,
-			Description = "Take out a gun while seated. Sitting down still puts it away, equip it again once seated.",
-			Flag = "Combat/Guns/VehicleEquip",
 		})
 	end
 

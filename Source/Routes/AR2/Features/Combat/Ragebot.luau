@@ -77,7 +77,7 @@ return function(self)
 			end
 		end
 
-		local Ignore = { Character.Instance, workspace:FindFirstChild("Effects") }
+		local Ignore = { Character.Instance, workspace:FindFirstChild("Effects"), Targeting.Vehicle }
 
 		local Candidates = {}
 
@@ -148,7 +148,10 @@ return function(self)
 				for _, Name in Names do
 					local Part = Candidate.Model:FindFirstChild(Name)
 
-					if Part and Part:IsA("BasePart") and (not Wanted or Seen(Candidate.Model, Part, Ignore)) then
+					-- Manipulation can reach what cannot be seen. Asked for the best few only, as each one is a search
+					if Part and Part:IsA("BasePart") and (not Wanted or Seen(Candidate.Model, Part, Ignore)
+						or (Index <= 4 and Name == Names[1] and Game.Reachable(Part)))
+					then
 						return Candidate.Model, Part
 					end
 				end
@@ -220,7 +223,7 @@ return function(self)
 		local Item = Character and Character.EquippedItem
 
 		if not Character or not Character.Actions or not Item or Item.Type ~= "Firearm" or Item.Reloading
-			or Character.Sitting or Game.SpectateTarget or GuiService.MenuIsOpen or not States["Combat/Rage/Fire"].Value
+			or Game.SpectateTarget or GuiService.MenuIsOpen or not States["Combat/Rage/Fire"].Value
 		then
 			Release(Character)
 			return

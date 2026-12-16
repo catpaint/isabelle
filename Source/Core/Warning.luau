@@ -65,7 +65,8 @@ end
 
 -- Shows the warning and yields until it is answered. Returns true for Continue, false for Cancel.
 -- Options: Title, Text, Confirm, Cancel, Delay (seconds before Continue can be pressed), Accent (the title and Confirm
--- color, red unless given), Code (a line shown in a box below the text, selectable so it can be copied by hand).
+-- color, red unless given), Code (a line shown in a box below the text, selectable so it can be copied by hand),
+-- Remember (adds a "Remember my answer" box; the second value returned says whether it was ticked).
 function Warning.Ask(Options)
 	local Parent = CoreGui
 	if typeof(gethui) == "function" then
@@ -163,8 +164,49 @@ function Warning.Ask(Options)
 		}, Box)
 	end
 
+	local Remember = false
+
+	if Options.Remember then
+		local Line = New("TextButton", {
+			LayoutOrder = 4,
+			Text = "",
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 18),
+		}, Card)
+		local Box = New("Frame", {
+			Position = UDim2.fromOffset(1, 2),
+			Size = UDim2.fromOffset(14, 14),
+			BackgroundColor3 = Colors.Element,
+		}, Line)
+		Round(Box, 3)
+		Stroke(Box, Colors.Outline)
+		local Fill = New("Frame", {
+			Position = UDim2.fromOffset(3, 3),
+			Size = UDim2.fromOffset(8, 8),
+			BackgroundColor3 = Options.Accent or Colors.Danger,
+			BackgroundTransparency = 1,
+		}, Box)
+		Round(Fill, 2)
+		New("TextLabel", {
+			Text = "Remember my answer",
+			FontFace = Inter(Enum.FontWeight.Medium),
+			TextSize = 13,
+			TextColor3 = Colors.Inactive,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(23, 0),
+			Size = UDim2.new(1, -23, 1, 0),
+		}, Line)
+
+		Line.MouseButton1Click:Connect(function()
+			Remember = not Remember
+			TweenService:Create(Fill, Fast, { BackgroundTransparency = if Remember then 0 else 1 }):Play()
+		end)
+	end
+
 	local Row = New("Frame", {
-		LayoutOrder = 4,
+		LayoutOrder = 5,
 		BackgroundTransparency = 1,
 		Size = UDim2.new(1, 0, 0, 32),
 	}, Card)
@@ -254,7 +296,7 @@ function Warning.Ask(Options)
 	Out.Completed:Wait()
 	Screen:Destroy()
 
-	return Answer
+	return Answer, Remember
 end
 
 return Warning

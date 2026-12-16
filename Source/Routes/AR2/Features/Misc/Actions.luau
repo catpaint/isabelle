@@ -80,16 +80,17 @@ return function(self)
 			and CanRun(Character)
 	end
 
-	-- The logic step turns the zoom off whenever there is no ground under you (in the air, or up a ladder), with the aim
-	-- button still down. This is what it would be on the ground: the same checks as characterLogicStep
+	-- The logic step turns the zoom off whenever there is no ground under you (in the air, up a ladder, in some seats),
+	-- with the aim button still down. This is what it would be on the ground: the same checks as characterLogicStep
 	-- (Classes/Characters.lua).
 	local function StillAiming(Character)
 		local Item = Character.EquippedItem
 
 		local Airborne = Character.MoveState == "Falling" and States["Misc/Actions/JumpAim"].Value
-		local OnLadder = Character.MoveState == "Climbing" and States["Misc/Actions/LadderEquip"].Value
+		local OffGround = (Character.MoveState == "Climbing" or Character.MoveState == "Sitting")
+			and States["Misc/Actions/LadderEquip"].Value
 
-		if not ((Airborne or OnLadder) and Character.AimingInput and Item and Item.AimFieldOfView) then
+		if not ((Airborne or OffGround) and Character.AimingInput and Item and Item.AimFieldOfView) then
 			return false
 		end
 
@@ -114,6 +115,48 @@ return function(self)
 
 	local HoppedAt = 0 -- os.clock() of the last bunny hop
 
+	--// ladders and seats
+	-- Getting on a ladder or into a seat puts your item away, and the game then refuses to take one out (and, in a
+	-- seat, to reload). Both are lifted the same way, whatever the item: nothing is put away, so the server is never
+	-- told you let go of it, and the calls that refuse are made as if you stood on the ground.
+
+	-- runs Call with Character:Unequip doing nothing
+	local function KeepHeld(Character, Call, ...)
+		local Unequip = rawget(Character, "Unequip")
+
+		rawset(Character, "Unequip", function() end)
+		local Ok, Result = pcall(Call, ...)
+		rawset(Character, "Unequip", Unequip)
+
+		if not Ok then
+			error(Result, 0)
+		end
+
+		return Result
+	end
+
+	-- runs Call with the character neither on a ladder nor in a seat
+	local function Grounded(Character, Call, ...)
+		local Climbing, Mounting = Character.Climbing, Character.Mounting
+		local Dismounting, Sitting = Character.Dismounting, Character.Sitting
+
+		Character.Climbing, Character.Mounting, Character.Dismounting, Character.Sitting = false, false, false, false
+		local Ok, Result = pcall(Call, ...)
+		Character.Climbing, Character.Mounting = Climbing, Mounting
+		Character.Dismounting, Character.Sitting = Dismounting, Sitting
+
+		if not Ok then
+			error(Result, 0)
+		end
+
+		return Result
+	end
+
+	local function OffGroundEquip(Character)
+		return States["Misc/Actions/LadderEquip"].Value
+			and (Character.Climbing or Character.Mounting or Character.Dismounting or Character.Sitting)
+	end
+
 	--// per character
 	-- MoveSpeedSpring:StepTo is given the walk speed the logic step worked out, right before the physics step writes it
 	-- to the humanoid, so that is where the speed is changed. The game's checks allow up to 30, and nothing here goes over
@@ -133,6 +176,8 @@ return function(self)
 		rawset(Old.Falling, "Fire", nil)
 		rawset(Old.Character, "Equip", nil)
 		rawset(Old.Character, "TryClimbing", nil)
+		rawset(Old.Character, "SetSitting", nil)
+		Old.Actions.Reload = Old.Reload
 		pcall(function()
 			Old.Sprinting:Disconnect()
 		end)
@@ -190,32 +235,24 @@ return function(self)
 
 		-- the Falling signal is only listened to by the items: consumables, reloads and emotes stop after 0.7 s of fall
 		rawset(Falling, "Fire", function(Signal, ...)
-			if States["Misc/Actions/UseFalling"].Value then
+			-- fly keeps you in the fall state, which would cancel every reload and consumable
+			if States["Misc/Actions/UseFalling"].Value or (Game.Flying and Game.Flying()) then
 				return
 			end
 
 			return Fire(Signal, ...)
 		end)
 
-		-- Character:Equip refuses while Climbing, Mounting or Dismounting and for nothing else to do with ladders, so for
-		-- that one call you are not on one
 		local Equip = Character.Equip
 
 		rawset(Character, "Equip", function(Self, Item, ...)
-			local Climbing, Mounting, Dismounting = Self.Climbing, Self.Mounting, Self.Dismounting
-			if not States["Misc/Actions/LadderEquip"].Value or not (Climbing or Mounting or Dismounting) then
+			if not OffGroundEquip(Self) then
 				return Equip(Self, Item, ...)
 			end
 
-			Self.Climbing, Self.Mounting, Self.Dismounting = false, false, false
-			local Ok, Done = pcall(Equip, Self, Item, ...)
-			Self.Climbing, Self.Mounting, Self.Dismounting = Climbing, Mounting, Dismounting
+			local Done = Grounded(Self, Equip, Self, Item, ...)
 
-			if not Ok then
-				error(Done, 0)
-			end
-
-			-- getting off puts back what you held when you got on, which is no longer what you chose
+			-- getting off a ladder puts back what was put away when you got on, which is no longer what you chose
 			if Done then
 				Self.ClimbingReEquip = nil
 			end
@@ -223,25 +260,53 @@ return function(self)
 			return Done
 		end)
 
-		-- getting on puts your item away, it is taken out again straight after
 		local TryClimbing = Character.TryClimbing
 
-		rawset(Character, "TryClimbing", function(Self, Ladder, ...)
-			local Held = Self.EquippedItem
-			local Climbed = TryClimbing(Self, Ladder, ...)
+		rawset(Character, "TryClimbing", function(Self, ...)
+			if not States["Misc/Actions/LadderEquip"].Value then
+				return TryClimbing(Self, ...)
+			end
 
-			if Climbed and Held and States["Misc/Actions/LadderEquip"].Value then
-				Self:Equip(Held)
+			local Climbed = KeepHeld(Self, TryClimbing, Self, ...)
+
+			-- nothing was put away, so there is nothing to take out again when you get off
+			if Climbed then
+				Self.ClimbingReEquip = nil
 			end
 
 			return Climbed
 		end)
+
+		-- the server calls this to seat you and to let you out, and both put your item away
+		local SetSitting = Character.SetSitting
+
+		rawset(Character, "SetSitting", function(Self, ...)
+			if not States["Misc/Actions/LadderEquip"].Value then
+				return SetSitting(Self, ...)
+			end
+
+			return KeepHeld(Self, SetSitting, Self, ...)
+		end)
+
+		-- a gun refuses to reload in a seat. The reload has decided that before it first waits for anything
+		local Actions = Character.Actions
+		local Reload = Actions.Reload
+
+		Actions.Reload = function(Self, ...)
+			if not OffGroundEquip(Self) then
+				return Reload(Self, ...)
+			end
+
+			return Grounded(Self, Reload, Self, ...)
+		end
 
 		SprintWanted = Character.RunningInput == true
 		Wrapped = {
 			Character = Character,
 			Spring = Spring,
 			Falling = Falling,
+			Actions = Actions,
+			Reload = Reload,
 			Sprinting = Character.SprintInputChanged:Connect(function(Value)
 				SprintWanted = Value == true
 			end),

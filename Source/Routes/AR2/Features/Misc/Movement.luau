@@ -84,6 +84,11 @@ return function(self)
 		Handlers["Rubberbanding"] = function(Value, ...)
 			if Value then
 				Rubberbanded = os.clock()
+
+				-- Fly may keep the game from locking you up (see the Fly section)
+				if Game.FlyRubberbanded and Game.FlyRubberbanded() then
+					return nil
+				end
 			end
 
 			return Rubber(Value, ...)
@@ -124,6 +129,296 @@ return function(self)
 		end
 	end
 
+	--// Fly
+	-- The root part is placed where you are going each step, while the humanoid is held falling. Nothing that moves it is
+	-- added to the character, as the game reports body movers it finds there. The server can still put you back: in the
+	-- fly test, moving the root part was refused both falling and ragdolled, at 24 and up and for a jump of 100 studs.
+	-- What it did accept was hovering while it was told you had vaulted, so that is said over and over (SayVaulted).
+	-- A rubberband never slows you or lowers you. Report Ground Position also writes your state report as if you stood
+	-- under where you fly.
+	local Sprint = 24 -- the game's own fastest run (Configs/Character MoveSpeeds)
+	local LandSpeed = 24 -- how fast you are set down when fly is turned off in the air
+	local StandHeight = 3.2 -- the root's height above the floor when standing
+
+	local Flying, Landing = false, false
+	local Killing = false -- a force kill is running (below): it needs the fall, so fly stands aside
+	local Sprinting = false
+
+	-- studs from the ground under your root part and the point there, huge and nil when there is none
+	local function Below(Character)
+		local Params = RaycastParams.new()
+		Params.FilterType = Enum.RaycastFilterType.Exclude
+		Params.FilterDescendantsInstances = {
+			Character.Instance,
+			workspace:FindFirstChild("Effects"),
+			workspace:FindFirstChild("Characters"),
+			workspace:FindFirstChild("Zombies"),
+		}
+		Params.RespectCanCollide = true
+
+		local Position = Character.RootPart.Position
+		local Hit = workspace:Raycast(Position, Vector3.new(0, -1000, 0), Params)
+
+		if not Hit then
+			return math.huge, nil
+		end
+
+		return Position.Y - Hit.Position.Y, Hit.Position
+	end
+
+	-- a step into a hill ends on top of it, not inside it
+	local function OverTerrain(Position)
+		local Params = RaycastParams.new()
+		Params.FilterType = Enum.RaycastFilterType.Include
+		Params.FilterDescendantsInstances = { workspace.Terrain }
+
+		local Hit = workspace:Raycast(Position + Vector3.new(0, 40, 0), Vector3.new(0, -40 - StandHeight, 0), Params)
+
+		if Hit then
+			return Vector3.new(Position.X, Hit.Position.Y + StandHeight, Position.Z)
+		end
+
+		return Position
+	end
+
+	local function Down(Name)
+		local Key = Game.Configs.Keybinds.Character[Name].Key
+		if typeof(Key) ~= "EnumItem" then
+			return false
+		end
+
+		if Key.EnumType == Enum.UserInputType then
+			return UserInputService:IsMouseButtonPressed(Key)
+		end
+
+		return UserInputService:IsKeyDown(Key)
+	end
+
+	-- the humanoid switches itself to landed or running during a physics step near the ground, after it was told to fall:
+	-- while flying every other state is off, so it can only be falling or ragdolled
+	local Locked, Before = nil, {} -- the humanoid, and what its states were
+
+	local function Unlock()
+		if not Locked then
+			return
+		end
+
+		for State, Enabled in Before do
+			pcall(Locked.SetStateEnabled, Locked, State, Enabled)
+		end
+		Locked, Before = nil, {}
+	end
+
+	local function Lock(Humanoid)
+		if Locked == Humanoid then
+			return
+		end
+		Unlock()
+		Locked = Humanoid
+
+		local Kept = {
+			[Enum.HumanoidStateType.Freefall] = true,
+			[Enum.HumanoidStateType.Ragdoll] = true,
+			[Enum.HumanoidStateType.Dead] = true,
+			[Enum.HumanoidStateType.None] = true,
+		}
+
+		for _, State in Enum.HumanoidStateType:GetEnumItems() do
+			if not Kept[State] then
+				Before[State] = Humanoid:GetStateEnabled(State)
+				Humanoid:SetStateEnabled(State, false)
+			end
+		end
+	end
+
+	-- puts your root part at Position and holds the humanoid in State, for one step
+	local function Place(Character, Position, State, Delta)
+		local Humanoid, Root = Character.Humanoid, Character.RootPart
+
+		Lock(Humanoid)
+		if Humanoid:GetState() ~= State then
+			Humanoid:ChangeState(State)
+		end
+
+		local Frame = CFrame.new(Position) * Root.CFrame.Rotation
+		Root.CFrame = Frame
+		-- the game writes this back over the root part each frame (its "Character Reset" step)
+		Character.RenderCFrame = Frame
+		-- gravity takes this much back during the step
+		Root.AssemblyLinearVelocity = Vector3.new(0, workspace.Gravity * Delta, 0)
+		-- the game's own note of where a fall began: kept with you, so landing does not play a fall
+		Character.FallingStarted = Position.Y
+	end
+
+	-- the message the game sends when you vault: the server does not check your height for a moment after it
+	local VaultEvery = 0.8
+	local VaultedAt = 0
+
+	local function SayVaulted(Character)
+		if os.clock() - VaultedAt < VaultEvery then
+			return
+		end
+		VaultedAt = os.clock()
+
+		local Ok, Problem = pcall(function()
+			local Packet = { Start = Character.RootPart.CFrame, HighGrab = 0 }
+			Game.Libraries.Network:Send("Character Vault", Game.Libraries.Packets:Encode("Vault", Packet, Character.PacketKey))
+		end)
+		if not Ok then
+			warn("[Citadelle] fly:", Problem)
+		end
+	end
+
+	local function Fly(Delta)
+		local Current = Game.Classes.Players.get()
+		local Character = Current and Current.Character
+		local Root = Character and Character.RootPart
+		local Wanted = States["Misc/Fly/Enabled"].Value
+
+		if Killing or not Root or not Root.Parent or Character.Health:Get() <= 0
+			or Character.Sitting or Character.Vehicle or Character.Climbing
+		then
+			Flying, Landing = false, false
+			Unlock()
+			return
+		end
+
+		if Wanted then
+			Flying, Landing = true, false
+		elseif Flying then
+			Flying, Landing = false, true
+		end
+
+		if not Flying and not Landing then
+			Unlock()
+			return
+		end
+
+		local Height = Below(Character)
+
+		if Landing and Height <= StandHeight + 1 then
+			Landing = false
+			if Sprinting then
+				Sprinting, Character.RunningInput = false, false
+			end
+			Root.AssemblyLinearVelocity = Vector3.zero
+			Unlock()
+			Character.Humanoid:ChangeState(Enum.HumanoidStateType.Running)
+			return
+		end
+
+		local Speed = States["Misc/Fly/Speed"].Value
+		local Move = Vector3.zero
+		local Typing = UserInputService:GetFocusedTextBox() ~= nil
+
+		if not Typing and not Game.FreeCamActive then
+			local Input = Character.MoveVector
+			if Input.Magnitude > 0.01 then
+				Move = workspace.CurrentCamera.CFrame:VectorToWorldSpace(Input.Unit)
+			end
+
+			if Flying then
+				if Down("Jump") then
+					Move += Vector3.yAxis
+				end
+				if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+					Move -= Vector3.yAxis
+				end
+				if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+					Speed *= States["Misc/Fly/Boost"].Value
+				end
+			end
+		end
+
+		if Move.Magnitude > 0.01 then
+			Move = Move.Unit * Speed
+		end
+
+		local Ceiling = States["Misc/Fly/Height"].Value
+
+		if Landing or Height > Ceiling + 1 then
+			Move = Vector3.new(Move.X, -LandSpeed, Move.Z)
+		elseif Height > Ceiling - 1 and Move.Y > 0 then
+			Move = Vector3.new(Move.X, 0, Move.Z)
+		end
+
+		-- moving faster than a walk is reported as sprinting (the report is read from this field)
+		local Fast = Vector3.new(Move.X, 0, Move.Z).Magnitude > 16
+		if Fast then
+			Character.RunningInput = true
+		elseif Sprinting then
+			Character.RunningInput = false
+		end
+		Sprinting = Fast
+
+		local Position = Root.Position + Move * Delta
+		if Move.X ~= 0 or Move.Z ~= 0 then
+			Position = OverTerrain(Position)
+		end
+
+		SayVaulted(Character)
+		Place(Character, Position, Enum.HumanoidStateType.Freefall, Delta)
+	end
+
+	Tracker.Connection(RunService.Stepped:Connect(function(_, Delta)
+		Fly(Delta)
+	end))
+
+	-- true when the game should not be told about this rubberband
+	Game.FlyRubberbanded = function()
+		if not Flying and not Landing then
+			return false
+		end
+
+		return States["Misc/Fly/IgnoreRubberband"].Value
+	end
+
+	-- whether fly is holding you off the ground (Actions.luau: that fall must not cancel what you are using)
+	Game.Flying = function()
+		return Flying or Landing
+	end
+
+	-- the state report (Hooks.luau), while you fly: as if you were on the ground under you, at no more than a sprint
+	Game.FlyReport = function(Arguments)
+		if not (Flying or Landing) or not States["Misc/Fly/ReportGround"].Value then
+			return
+		end
+
+		if typeof(Arguments.RootPosition) ~= "Vector3" or typeof(Arguments.RootVelocity) ~= "Vector3" then
+			return
+		end
+
+		local Current = Game.Classes.Players.get()
+		local Character = Current and Current.Character
+		if not Character or not Character.RootPart then
+			return
+		end
+
+		local _, Ground = Below(Character)
+		if not Ground then
+			return
+		end
+
+		local Flat = Vector3.new(Arguments.RootVelocity.X, 0, Arguments.RootVelocity.Z)
+		if Flat.Magnitude > Sprint then
+			Flat = Flat.Unit * Sprint
+		end
+
+		local Position = Ground + Vector3.new(0, StandHeight - 0.2, 0)
+		-- the camera goes along, so the two stay together
+		if typeof(Arguments.Camera) == "CFrame" then
+			Arguments.Camera = Arguments.Camera + (Position - Arguments.RootPosition)
+		end
+		Arguments.RootPosition = Position
+		Arguments.RootVelocity = Flat
+	end
+
+	Base.OnCleanup(function()
+		Flying, Landing = false, false
+		Unlock()
+		Game.FlyRubberbanded, Game.FlyReport, Game.Flying = nil, nil, nil
+	end)
+
 	--// Force kill
 	-- The client has no request to die: health is the server's, and nothing in the game's client asks for a death. What
 	-- the client can do is a long fall, which the server judges the way it judges any fall (the game's own fall handling
@@ -136,7 +431,6 @@ return function(self)
 	-- never slows to gravity's own pace from the start. The wait for damage after landing and the pause between tries are
 	-- short. A faster landing also makes a fall that counts more likely, so fewer tries are needed.
 	local MaxTries = 10
-	local Killing = false
 	-- where to go after the next spawn, when the kill was made for that: { Name, Where, Gone }. Where gives the point
 	-- when it is used (a player or a vehicle moves while you wait) and nothing once the place is gone.
 	local Visit

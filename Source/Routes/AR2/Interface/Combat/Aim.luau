@@ -318,7 +318,7 @@ return function(self)
 		Section:Slider({
 			Name = "Max Distance",
 			Min = 50,
-			Max = 5000,
+			Max = 10000,
 			Default = 800,
 			Suffix = "st",
 			Tooltip = "Targets further away are ignored.",

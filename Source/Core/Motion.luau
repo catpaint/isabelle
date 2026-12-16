@@ -9,13 +9,17 @@ local Window = 0.16 -- seconds of positions the speed is worked out from
 local MaxSamples = 24
 local MaxAge = 0.25 -- seconds without an update before a sample is dropped
 
--- call once per frame for each thing that should be tracked
+-- call once per frame for each thing that should be tracked. Longer is a window to use in place of the usual one: a
+-- shot that flies for seconds magnifies every bit of jitter in the speed, so far things are measured over more of it
 --
 -- The positions of the last Window seconds are kept and the speed is the slope of a straight line fitted through them
 -- (least squares, against the time each was seen). A body that is only moved when the network delivers an update sits
 -- still for some frames and then jumps, so the speed between two frames swings between zero and double the real one;
 -- the fit over several updates does not, and it has no lag to add on top of the window itself.
-function Motion.Record(Key: Instance, Position: Vector3)
+function Motion.Record(Key: Instance, Position: Vector3, Longer: number?)
+	local Span = Longer or Window
+	local Most = if Longer then math.ceil(Longer * 240) else MaxSamples
+
 	local Now = os.clock()
 	local Track = Samples[Key]
 
@@ -42,7 +46,7 @@ function Motion.Record(Key: Instance, Position: Vector3)
 
 	table.insert(Points, { Time = Now, Position = Position })
 
-	while #Points > MaxSamples or (#Points > 2 and Now - Points[1].Time > Window) do
+	while #Points > Most or (#Points > 2 and Now - Points[1].Time > Span) do
 		table.remove(Points, 1)
 	end
 

@@ -161,13 +161,6 @@ return function(self)
 			Warning = true,
 			Flag = "Misc/Vehicle/NoTireDamage",
 		})
-		local Aura = Section:Toggle({
-			Name = "Vehicle Aura",
-			Default = false,
-			Description = "While you drive, nearby players count as touched by your vehicle. Works only if the server listens for touches on it, and it may notice.",
-			Flag = "Misc/Vehicle/Aura",
-		})
-		Section:Slider({ Name = "Aura Range", Min = 5, Max = 30, Default = 12, Suffix = "st", Flag = "Misc/Vehicle/Aura/Range", DependsOn = Aura })
 		Section:Button({
 			Name = "Flip Upright",
 			Callback = function()

@@ -153,10 +153,238 @@ return function(self)
 		end
 	end))
 
+	--@ shoot from inventory: the fire button shoots a gun you carry while your hands hold no gun
+	-- The shot is the game's own (Libraries/Bullets.Fire, so the other gun features apply to it), aimed at the middle
+	-- of the screen as a hip shot. The gun stays where it is on your side. The server is told it is in your hands
+	-- ("Character Equip Item", the message taking it out sends) before the shot, and what you really hold again once you
+	-- stop. Whether the server accepts a shot made like this is its call.
+	local FireRateNames = { Semiautomatic = "SemiFireRate", Automatic = "AutoFireRate", Burst = "BurstFireRate" }
+	local GiveBackAfter = 1.5 -- seconds without a shot, long enough for the last bullets to land and be reported
+	local Borrowed = nil -- { Character, Gun, Held, Until }: the gun the server thinks you hold
+	local Shooting = false
+
+	local function Rounds(Gun)
+		if Gun.FireConfig.InternalMag and (Gun.WorkingAmount or 0) >= 1 then
+			return Gun, Gun.WorkingAmount
+		end
+
+		local Magazine = Gun.Attachments and Gun.Attachments.Ammo
+
+		if Magazine and (Magazine.WorkingAmount or 0) >= 1 then
+			return Magazine, Magazine.WorkingAmount
+		end
+
+		return nil, 0
+	end
+
+	local function Usable(Item)
+		return Item ~= nil and Item.Type == "Firearm" and Item.CanEquipInHands ~= false and Item.FireConfig ~= nil
+			and Rounds(Item) ~= nil
+	end
+
+	-- the primary first, then the secondary, then any other gun in a slot
+	local function CarriedGun(Character)
+		local Inventory = Character.Inventory
+		if not Inventory then
+			return nil
+		end
+
+		local Equipment = Inventory.Equipment or {}
+
+		for _, Slot in { "Primary", "Secondary" } do
+			if Usable(Equipment[Slot]) then
+				return Equipment[Slot]
+			end
+		end
+
+		for _, Items in { Equipment, Inventory.Utilities or {} } do
+			for _, Item in Items do
+				if Usable(Item) then
+					return Item
+				end
+			end
+		end
+
+		return nil
+	end
+
+	-- the character and gun a press would fire from the inventory, if it would
+	local function FromInventory()
+		if not States["Combat/Guns/FromInventory"].Value or Base.Window.Visible or GuiService.MenuIsOpen
+			or UserInputService:GetFocusedTextBox()
+		then
+			return nil
+		end
+
+		local Current = Game.Classes.Players.get()
+		local Character = Current and Current.Character
+		if not Character or Character.Destroyed or not (Character.Animator and Character.Animator.BodyParts) then
+			return nil
+		end
+
+		local Held = Character.EquippedItem
+		if Held and (Held.Type == "Firearm" or Held.ConsumeConfig) then
+			return nil
+		end
+
+		if Character.MoveState == "Swimming" or Character.MoveState == "SprintSwimming" then
+			return nil
+		end
+
+		local Interface = Game.Libraries.Interface
+		if Interface:IsVisible("MainMenu") or Interface:IsVisible("Map") then
+			return nil
+		end
+
+		local Gun = CarriedGun(Character)
+		return if Gun then Character else nil, Gun
+	end
+
+	local function GiveBack()
+		local Loan = Borrowed
+		if not Loan then
+			return
+		end
+		Borrowed = nil
+
+		local Character = Loan.Character
+		if Character.Destroyed then
+			return
+		end
+
+		local Held = Character.EquippedItem
+
+		-- taking something else out has already told the server, putting everything away has not: the game only names
+		-- the item it thought you had
+		if Held == nil then
+			Game.Libraries.Network:Send("Character Unequip Item", Loan.Gun.Id)
+		elseif Held == Loan.Held then
+			Game.Libraries.Network:Send("Character Equip Item", Held.Id)
+		end
+	end
+
+	local function Shoot(Character, Gun)
+		local Source = Rounds(Gun)
+		if not Source then
+			return
+		end
+
+		if not Borrowed or Borrowed.Gun ~= Gun or Borrowed.Character ~= Character or Borrowed.Held ~= Character.EquippedItem then
+			Game.Libraries.Network:Send("Character Equip Item", Gun.Id)
+		end
+		Borrowed = { Character = Character, Gun = Gun, Held = Character.EquippedItem, Until = os.clock() + GiveBackAfter }
+
+		-- where the shot starts: by the shoulder, a little ahead, which is about where a raised gun's muzzle is. The
+		-- game's own aim works out the rest from it, walls between it and your head included
+		local Head = Character.Animator.BodyParts.Head
+		local Point = Head.CFrame:PointToWorldSpace(Vector3.new(0.6, -0.6, -1.5))
+		local Model = { Muzzle = { CFrame = CFrame.lookAt(Point, Point + workspace.CurrentCamera.CFrame.LookVector) } }
+
+		local Camera = Game.Libraries.Cameras:GetCamera("Character")
+		local Origin, Direction = Game.Interface.Reticle:GetFirearmTargetInfo(Character, Camera, Model)
+
+		Source.WorkingAmount -= 1
+		Gun.LastShot = Game.Libraries.Bullets:Fire(Character, Camera, Gun, Origin, Direction)
+	end
+
+	-- the game's own time between two shots of this gun in the mode it is set to
+	local function ShotDelay(Gun)
+		local Config = Gun.FireConfig
+		return 60 / (Config[FireRateNames[Gun.FireMode]] or Config.FireRate or 100)
+	end
+
+	local function Ready(Gun, Delay)
+		return workspace:GetServerTimeNow() - (Gun.LastShot or 0) >= Delay
+	end
+
+	-- one press: a shot, a burst, or for an automatic as long as the button is down
+	local function Trigger()
+		local Character, Gun = FromInventory()
+		if not Character then
+			return
+		end
+
+		local Delay = ShotDelay(Gun)
+
+		if Gun.FireMode == "Burst" then
+			local Count = math.min(select(2, Rounds(Gun)), Gun.FireConfig.BurstCount or 1)
+			local Spacing = Delay * (Gun.FireConfig.BurstFireRateModifier or 0.6)
+
+			if not Ready(Gun, Delay * Count) then
+				return
+			end
+
+			for Index = 1, Count do
+				Shoot(Character, Gun)
+
+				while Index < Count and not Ready(Gun, Spacing) do
+					RunService.RenderStepped:Wait()
+				end
+
+				if Index < Count and FromInventory() ~= Character then
+					return
+				end
+			end
+
+			return
+		end
+
+		if Ready(Gun, Delay) then
+			Shoot(Character, Gun)
+		end
+
+		while Gun.FireMode == "Automatic" and TriggerHeld() do
+			RunService.RenderStepped:Wait()
+
+			-- an empty gun hands over to the next one you carry
+			local Now, Next = FromInventory()
+			if not Now then
+				return
+			end
+
+			if Next.FireMode == "Automatic" and Ready(Next, ShotDelay(Next)) then
+				Shoot(Now, Next)
+				Gun = Next
+			end
+		end
+	end
+
+	Tracker.Connection(UserInputService.InputBegan:Connect(function(Input, Processed)
+		local Bind = Keybinds.Character and Keybinds.Character.UseItem
+		local Key = Bind and Bind.Key
+
+		if Processed or Shooting or not Key or (Input.UserInputType ~= Key and Input.KeyCode ~= Key) then
+			return
+		end
+
+		Shooting = true
+		local Ok, Problem = pcall(Trigger)
+		Shooting = false
+
+		if not Ok then
+			warn("[Citadelle] shoot from inventory: " .. tostring(Problem))
+		end
+	end))
+
+	Tracker.Connection(RunService.Heartbeat:Connect(function()
+		if Borrowed and not Shooting and os.clock() >= Borrowed.Until then
+			GiveBack()
+		end
+	end))
+
+	Base.OnCleanup(function()
+		pcall(GiveBack)
+	end)
+
 	--@ auto fill mags: the same "Fill from box" the inventory menu sends for a magazine
 	-- A magazine is filled when at least Minimum Rounds would go into it. Each magazine is only
 	-- asked once every few seconds, the server answers asynchronously.
 	local Asked = {}
+
+	-- A magazine can come out of a gun still reading full when it is not (seen while flying): auto fill then sees no room
+	-- in it until it is emptied to a box and filled again. That is done here, once, for a magazine that was in a gun
+	-- while you flew, or whose count of usable rounds has fallen behind what it reads.
+	local Suspect = {} -- magazine id = true
 
 	Tracker.NewThread(function()
 		while true do
@@ -174,14 +402,25 @@ return function(self)
 				continue
 			end
 
-			local Loose, Magazines = {}, {}
+			if Game.Flying and Game.Flying() then
+				for _, Item in Inventory.Items or {} do
+					local Magazine = Item.Type == "Firearm" and Item.Attachments and Item.Attachments.Ammo
+					if Magazine and Magazine.Id then
+						Suspect[Magazine.Id] = true
+					end
+				end
+			end
+
+			local Loose, Magazines, Stuck = {}, {}, {}
 
 			for _, Container in Inventory.Containers do
 				if Container.IsCarried then
 					for _, Item in Container.Occupants do
 						if Item.Type == "Ammo" then
 							if Item.SubType == "Magazine" then
-								if Item.Capacity and Item.Amount < Item.Capacity then
+								if Suspect[Item.Id] or (Item.WorkingAmount and Item.WorkingAmount < Item.Amount) then
+									table.insert(Stuck, Item)
+								elseif Item.Capacity and Item.Amount < Item.Capacity then
 									table.insert(Magazines, Item)
 								end
 							elseif Item.Amount > 0 then
@@ -189,6 +428,17 @@ return function(self)
 							end
 						end
 					end
+				end
+			end
+
+			-- "Empty to box", then "Fill from box" whatever Minimum Rounds says, so none is left emptier than it was
+			for _, Magazine in Stuck do
+				if os.clock() - (Asked[Magazine.Id] or 0) > 4 then
+					Asked[Magazine.Id] = os.clock()
+					Suspect[Magazine.Id] = nil
+					pcall(Inventory.RequestAndWait, Inventory, "UnloadAmmo", Magazine.Id)
+					pcall(Inventory.Request, Inventory, "FillAmmo", Magazine.Id)
+					task.wait(0.3)
 				end
 			end
 
@@ -203,67 +453,6 @@ return function(self)
 					Loose[Magazine.Caliber] = Available - Moved
 					pcall(Inventory.Request, Inventory, "FillAmmo", Magazine.Id)
 					task.wait(0.3)
-				end
-			end
-		end
-	end)
-
-	--@ vehicle equip
-	-- Character:Equip refuses an item while seated unless the item has CanEquipInVehicles (Classes/Characters.lua),
-	-- and that is the only seated check on equipping and firing. The flag is set on the item's inner table
-	-- (Classes/Items.lua keeps an item's own fields there, behind a proxy) so the item's Changed signal stays quiet,
-	-- and cleared again when this is turned off. Sitting down still unequips (SetSitting), equip again once seated.
-	local Granted = setmetatable({}, { __mode = "k" }) -- inner item table -> true
-
-	local function Ungrant()
-		for Inner in Granted do
-			pcall(rawset, Inner, "CanEquipInVehicles", nil)
-		end
-		table.clear(Granted)
-	end
-
-	local function Grant(Item)
-		local Inner = type(Item) == "table" and rawget(Item, "__item")
-
-		if Inner and not Granted[Inner] and Item.Type == "Firearm" and not Item.CanEquipInVehicles then
-			rawset(Inner, "CanEquipInVehicles", true)
-			Granted[Inner] = true
-		end
-	end
-
-	Tracker.NewThread(function()
-		while true do
-			task.wait(0.5)
-
-			if not States["Combat/Guns/VehicleEquip"].Value then
-				if next(Granted) then
-					Ungrant()
-				end
-				continue
-			end
-
-			local Current = Game.Classes.Players.get()
-			local Character = Current and Current.Character
-			local Inventory = Character and Character.Inventory
-
-			if not Inventory or type(Inventory.Equipment) ~= "table" then
-				continue
-			end
-
-			-- an equipment slot holds an item, or a list of items under Items
-			for _, Value in Inventory.Equipment do
-				if type(Value) ~= "table" then
-					continue
-				end
-
-				local List = rawget(Value, "Items")
-
-				if type(List) == "table" then
-					for _, Item in List do
-						Grant(Item)
-					end
-				else
-					Grant(Value)
 				end
 			end
 		end
@@ -379,6 +568,5 @@ return function(self)
 			Item.FireModes = Saved.Modes
 		end
 		table.clear(Original)
-		Ungrant()
 	end)
 end

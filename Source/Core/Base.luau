@@ -18,8 +18,38 @@ if Version == nil or Version == "" or Version == "v0.0.0" then
 	Version = "local build"
 end
 
+-- Configs used to be kept in the menu library's folder, Blossom. They are copied over once, the first time there is no
+-- Citadelle/Configs yet, and the originals are left where they are.
+if not isfolder("Citadelle/Configs") then
+	makefolder("Citadelle/Configs")
+
+	pcall(function()
+		if not isfolder("Blossom") then
+			return
+		end
+
+		for _, Path in listfiles("Blossom") do
+			local Name = string.match(Path, "([^/\\]+)$")
+			local Config = Name and string.match(Name, "^(.+)%.json$")
+			local Target
+
+			if Name == "autoload.txt" or Name == "layout.json" or Name == "favourites.json" then
+				Target = `Citadelle/{Name}`
+			elseif Config and Config ~= "plugins" then
+				Target = `Citadelle/Configs/{Name}`
+			end
+
+			if Target and not isfile(Target) then
+				writefile(Target, readfile(`Blossom/{Name}`))
+			end
+		end
+	end)
+end
+
 local Window = Interface.new({
 	Title = "Citadelle",
+	Folder = "Citadelle",
+	ConfigFolder = "Citadelle/Configs",
 	Script = "Citadelle",
 	Build = `{_P.cfg} {Version}`,
 	Version = `{Version} ({_P.cfg}), built {_P.genDate}`,
@@ -32,8 +62,10 @@ local Cleanups = {}
 
 local Destroy = Window.Destroy
 function Window:Destroy()
+	-- each cleanup on a thread of its own: some call into the game, which can leave a thread with the game's lower
+	-- permissions, and the interface cannot be destroyed from one of those
 	for _, Cleanup in Cleanups do
-		pcall(Cleanup)
+		task.spawn(pcall, Cleanup)
 	end
 	table.clear(Cleanups)
 	Destroy(self)
@@ -80,9 +112,29 @@ do
 	end
 end
 
+-- Unloading is asked for from threads that may have run the game's code (see above), so it runs on one made here
+do
+	local Unloader = coroutine.create(function()
+		Window:Destroy()
+	end)
+	local Asked = false
+
+	-- deferred, so the thread that asked is not running any more when the cleanups stop it
+	function Base.Unload()
+		if not Asked then
+			Asked = true
+			task.defer(Unloader)
+		end
+	end
+end
+
 function Base.AddSettings()
 	Window:Category("Other")
-	Window:BuildSettings(Window:Tab({ Name = "Settings", Icon = "gear" }))
+	local Tab = Window:Tab({ Name = "Settings", Icon = "gear" })
+	Window:BuildSettings(Tab)
+
+	local Section = Tab:Section({ Name = "Script", Icon = "gear", Side = 1 })
+	Section:Button({ Name = "Unload", Confirm = true, Callback = Base.Unload })
 end
 
 return Base

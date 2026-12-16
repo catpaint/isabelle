@@ -28,11 +28,18 @@ return function(self)
 				end
 			end,
 		})
-		Staff:Settings():Toggle({
+		local StaffSettings = Staff:Settings()
+		StaffSettings:Toggle({
 			Name = "Leave Server",
 			Default = false,
 			Tooltip = "Leaves the game as soon as one is found. Testers count too.",
 			Flag = "Misc/Staff/Leave",
+		})
+		StaffSettings:Toggle({
+			Name = "Unload On Detection",
+			Default = false,
+			Tooltip = "Unloads the script when one is found or already here. Testers count too.",
+			Flag = "Misc/Staff/Unload",
 		})
 
 		local Nearby = Section:Toggle({

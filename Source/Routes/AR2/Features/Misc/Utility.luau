@@ -178,6 +178,29 @@ return function(self)
 				end
 			end
 		end
+
+		-- looked at on every pass and not only for a new name, so switching it on with staff already here unloads too
+		if States["Misc/Staff/Unload"].Value and next(Ranks) then
+			Base.Unload()
+		end
+	end
+
+	-- The lookup is game code, which can leave the thread that ran it with the game's lower permissions, and neither the
+	-- staff list nor a notification can be drawn from one of those. So it runs on a thread of its own, and the answer is
+	-- waited for here: that thread never resumes this one.
+	local function RankOf(Player)
+		local Done, Ok, Rank = false, false, nil
+
+		task.spawn(function()
+			Ok, Rank = pcall(Game.Configs.Staff, Player)
+			Done = true
+		end)
+
+		while not Done do
+			task.wait()
+		end
+
+		return Ok, Rank
 	end
 
 	local function LookAt(Player)
@@ -187,7 +210,7 @@ return function(self)
 
 		Looking[Player] = true
 
-		local Ok, Rank = pcall(Game.Configs.Staff, Player)
+		local Ok, Rank = RankOf(Player)
 		Looking[Player] = nil
 
 		-- left while the lookup ran, or the lookup failed: a failed one is not final, the next pass tries again
@@ -272,54 +295,98 @@ return function(self)
 		end
 	end)
 
-	--// Fast respawn
-	-- Dying has two waits. First the corpse camera (Abstracts/Cameras/Corpse) plays for 10 seconds, then
-	-- Interface/DeathScreen:Start shows the death screen, where the Respawn button ("leave" there) fades to black, tells
-	-- the server "Death Sequence Complete" and runs Classes/Players.playButtonPress, which waits for the world and sends
-	-- "Spawn In Character". The game has a QuickRespawn setting too, but it only skips the cause of death and then opens
-	-- the Home menu, where Play still has to be pressed.
-	-- Here the corpse camera is moved ahead so it ends after Death Camera seconds, and DeathScreen.Start, which the game
-	-- calls through the table at that moment, does the Respawn button's steps itself. Nothing is hooked: the one field
-	-- is replaced and put back.
-	-- Whether the server lets you spawn that early is its call. If no character has arrived after Timeout seconds the
-	-- normal death screen is shown, so a refusal never leaves you on a black screen.
+	--// Instant respawn
+	-- Dying normally puts two things in the way: the corpse camera (Abstracts/Cameras/Corpse, 10 seconds) and then the
+	-- death screen (Interface/DeathScreen:Start), whose Respawn button tells the server "Death Sequence Complete" and
+	-- runs Classes/Players.playButtonPress, which waits for the world and sends "Spawn In Character".
+	-- Here those two steps are taken as soon as the corpse camera starts, so neither wait happens: you look at your body
+	-- until the new character is there, which switches the camera away before the death screen is due. The game has a
+	-- QuickRespawn setting too, but it ends on the Home menu, where Play still has to be pressed.
+	-- When the server lets you spawn is its call. The request is repeated in case it came too early, the death screen is
+	-- held back meanwhile (DeathScreen.Start is replaced and put back, nothing is hooked), and if no character has come
+	-- after Timeout seconds it is shown after all.
 	local DeathScreen = Game.Interface.DeathScreen
 	local OriginalStart = DeathScreen.Start
-	local Timeout = 12
+	local ResendEvery, Timeout = 3, 15
+	local Death = nil -- the corpse camera's StartTime for the death being respawned from
 
-	local function Respawn(Screen, ...)
+	local function CorpseCamera()
+		local Ok, Camera = pcall(Game.Libraries.Cameras.GetCamera, Game.Libraries.Cameras, "Corpse")
+		return if Ok then Camera else nil
+	end
+
+	local function Alive()
 		local Current = Game.Classes.Players.get()
-		local Arguments = table.pack(...)
+		return Current ~= nil and Current.Character ~= nil
+	end
 
-		-- what the death screen clears when it opens
-		pcall(function() Game.Interface.DamageCorners:Clear() end)
-		pcall(function() Game.Interface.Unlock:ClearQueue() end)
+	local function Respawn(This)
+		local Arrived = false
+		local Began = os.clock()
 
-		pcall(function() Game.Interface.Fade:Fade(0, 0.3):Wait() end)
-		pcall(function() Game.Libraries.Network:Fetch("Death Sequence Complete") end)
+		-- the game's own steps can wait for as long as the server likes, so they run beside the timer below
+		task.spawn(function()
+			pcall(function() Game.Interface.DamageCorners:Clear() end)
+			pcall(function() Game.Libraries.Network:Fetch("Death Sequence Complete") end)
 
-		task.delay(Timeout, function()
-			if not Current.Character and DeathScreen.Start ~= OriginalStart then
-				Notify("Respawning took too long, here is the death screen.", "info")
-				OriginalStart(Screen, table.unpack(Arguments, 1, Arguments.n))
+			if Death == This and not Alive() then
+				local Ok, Error = pcall(Game.Classes.Players.playButtonPress)
+				if not Ok then
+					warn("[Citadelle] instant respawn:", Error)
+				end
 			end
 		end)
 
-		Game.Classes.Players.playButtonPress()
+		local Asked = Began
+		while Death == This and os.clock() - Began < Timeout do
+			task.wait(0.1)
+
+			if Alive() then
+				Arrived = true
+				break
+			end
+
+			if os.clock() - Asked >= ResendEvery then
+				Asked = os.clock()
+				pcall(function() Game.Libraries.Network:Send("Spawn In Character") end)
+			end
+		end
+
+		if Death == This and not Arrived then
+			Death = nil
+			Notify("The server did not respawn you, here is the death screen.", "info")
+			OriginalStart(DeathScreen)
+		end
 	end
 
 	DeathScreen.Start = function(Screen, ...)
-		if not States["Misc/FastRespawn"].Value then
-			return OriginalStart(Screen, ...)
+		local Camera = CorpseCamera()
+
+		if States["Misc/FastRespawn"].Value and Camera and Death == Camera.StartTime then
+			return
 		end
 
-		task.spawn(Respawn, Screen, ...)
+		return OriginalStart(Screen, ...)
 	end
 
-	Base.OnCleanup(function()
-		if DeathScreen.Start ~= OriginalStart then
-			DeathScreen.Start = OriginalStart
+	Tracker.Connection(RunService.Heartbeat:Connect(function()
+		if not States["Misc/FastRespawn"].Value then
+			return
 		end
+
+		local Camera = CorpseCamera()
+
+		if Camera and Camera.Enabled and Camera.StartTime and Death ~= Camera.StartTime
+			and os.clock() - Camera.StartTime >= States["Misc/FastRespawn/Delay"].Value
+		then
+			Death = Camera.StartTime
+			task.spawn(Respawn, Death)
+		end
+	end))
+
+	Base.OnCleanup(function()
+		Death = nil
+		DeathScreen.Start = OriginalStart
 	end)
 
 	--// Fix respawn screen
@@ -405,24 +472,6 @@ return function(self)
 			end
 		end
 	end)
-
-	-- the corpse camera ends once (now - StartTime) / Length reaches 1, Length being 10 seconds, or 1 with QuickRespawn
-	Tracker.Connection(RunService.Heartbeat:Connect(function()
-		if not States["Misc/FastRespawn"].Value then
-			return
-		end
-
-		local Ok, Camera = pcall(Game.Libraries.Cameras.GetCamera, Game.Libraries.Cameras, "Corpse")
-
-		if Ok and Camera and Camera.Enabled and Camera.StartTime then
-			local Length = Game.Configs.Globals.QuickRespawn and 1 or 10
-			local Latest = os.clock() - Length + States["Misc/FastRespawn/Delay"].Value
-
-			if Camera.StartTime > Latest then
-				Camera.StartTime = Latest
-			end
-		end
-	end))
 
 	--// Frame rate and ping
 	-- Shown in the menu's watermark, as its last segment.

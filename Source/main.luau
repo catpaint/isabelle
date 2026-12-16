@@ -59,16 +59,32 @@ for _, Route in Routes do
 			end
 		end
 
-		local Accepted = Warning.Ask({
-			Title = "Citadelle is detected",
-			Text = `{Route.Name}'s anti-cheat can detect this script, and using it can get this account banned. Use an account you are willing to lose.\n\nPress Continue to load it, or Cancel to stop now. Nothing has been changed in the game yet.`,
-			Confirm = "Continue",
-			Cancel = "Cancel",
-			Delay = 3,
-		})
+		-- answered Continue with "Remember my answer" ticked before: not asked again. Only that answer is kept, a
+		-- remembered Cancel would be a script that never loads
+		local Remembered = "Citadelle/accepted.txt"
 
-		if not Accepted then
-			return
+		if not (typeof(isfile) == "function" and isfile(Remembered)) then
+			local Accepted, Remember = Warning.Ask({
+				Title = "Citadelle is detected",
+				Text = `{Route.Name}'s anti-cheat can detect this script, and using it can get this account banned. Use an account you are willing to lose.\n\nPress Continue to load it, or Cancel to stop now. Nothing has been changed in the game yet.`,
+				Confirm = "Continue",
+				Cancel = "Cancel",
+				Delay = 3,
+				Remember = true,
+			})
+
+			if not Accepted then
+				return
+			end
+
+			if Remember then
+				pcall(function()
+					if not isfolder("Citadelle") then
+						makefolder("Citadelle")
+					end
+					writefile(Remembered, "Continue")
+				end)
+			end
 		end
 
 		local Loaded = Route.Load()(Route)

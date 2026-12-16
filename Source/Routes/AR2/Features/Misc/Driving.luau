@@ -4,7 +4,6 @@ local Base = require("@core/Base")
 local Hooks = require("@core/Hooks")
 local Tracker = require("@core/Tracker")
 local Game = require("@routes/AR2/Game")
-local Targeting = require("@core/Targeting")
 local States = Base.Flags
 
 -- How AR2 vehicles work (Classes/VehicleControler.lua):
@@ -583,51 +582,6 @@ return function(self)
 			warn("[Citadelle] ignore tire damage: could not find the wheel speed function")
 		end
 	end
-
-	--// Vehicle aura
-	-- What a vehicle runs over is decided by the server, from touches. A part with a TouchTransmitter is one the server
-	-- is listening to, so while you drive, players in range are made to "touch" those parts (firetouchinterest). Without
-	-- such a part, or an executor function for it, nothing happens. The server still judges speed and damage.
-	Tracker.NewThread(function()
-		while true do
-			task.wait(0.25)
-
-			if not States["Misc/Vehicle/Aura"].Value or not firetouchinterest or not GetDriven() then
-				continue
-			end
-
-			local Current = Game.Classes.Players.get()
-			local Character = Current and Current.Character
-			local Vehicle = Character and Character.Vehicle
-			local Folder = workspace:FindFirstChild("Characters")
-			if not Vehicle or not Folder then
-				continue
-			end
-
-			local Parts = {}
-			for _, Child in Vehicle:GetDescendants() do
-				if Child:IsA("TouchTransmitter") and Child.Parent:IsA("BasePart") then
-					table.insert(Parts, Child.Parent)
-				end
-			end
-
-			local Range = States["Misc/Vehicle/Aura/Range"].Value
-
-			for _, Model in Folder:GetChildren() do
-				local Root = Model ~= Character.Instance and Model:FindFirstChild("HumanoidRootPart")
-
-				if Root and (Root.Position - Character.RootPart.Position).Magnitude <= Range
-					and Game.Checks["Team Check"](nil, Model)
-					and Targeting.Allowed(nil, Model)
-				then
-					for _, Part in Parts do
-						pcall(firetouchinterest, Root, Part, 0)
-						pcall(firetouchinterest, Root, Part, 1)
-					end
-				end
-			end
-		end
-	end)
 
 	--// Suppress Step
 	-- The game steps every vehicle it simulates on Stepped (Classes/VehicleControler.lua): Controller:Step reads the keys,

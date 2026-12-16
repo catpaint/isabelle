@@ -185,7 +185,7 @@ return function(self)
 		end
 
 		local Globals = Game.Configs.Globals
-		local Speed = (Item.FireConfig.MuzzleVelocity or 0) * Globals.MuzzleVelocityMod
+		local Speed = Game.MuzzleSpeed(Item)
 		local Instant = Game.InstantHitActive and Game.InstantHitActive()
 		local Lead = if Predict and not Instant then Game.GetLead(Target, Character.Instance) else nil
 		local Gravity = if Drop then Vector3.new(0, Globals.ProjectileGravity, 0) else Vector3.zero
@@ -275,6 +275,7 @@ return function(self)
 			Params.FilterType = Enum.RaycastFilterType.Exclude
 			table.insert(List, Character.Instance)
 			table.insert(List, workspace:FindFirstChild("Effects"))
+			table.insert(List, Targeting.Vehicle)
 		else
 			-- walls are not in the cast, only characters (and zombies)
 			Params.FilterType = Enum.RaycastFilterType.Include

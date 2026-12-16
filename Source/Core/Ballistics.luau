@@ -27,7 +27,7 @@ function Ballistics.Solve(
 		return nil, nil, nil
 	end
 
-	local Limit = MaxTime or 5
+	local Limit = MaxTime or 15 -- a shot across the map takes several seconds
 	local Offset = Target - Origin
 	local Time = Offset.Magnitude / Speed
 

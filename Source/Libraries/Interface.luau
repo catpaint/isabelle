@@ -6183,7 +6183,20 @@ function Window:Toggle()
 end
 
 local ConfigMemory = {}
-local function configPath(name) return "Blossom/" .. name .. ".json" end
+-- Where everything the menu saves is kept: Blossom.new's Folder moves it all, ConfigFolder the configs alone.
+local DataFolder, ConfigFolder = "Blossom", "Blossom"
+local function configPath(name) return ConfigFolder .. "/" .. name .. ".json" end
+local function dataPath(name) return DataFolder .. "/" .. name end
+
+-- makes a folder, and the ones above it
+local function ensureFolder(path)
+	if typeof(isfolder) ~= "function" or typeof(makefolder) ~= "function" then return end
+	local made
+	for part in string.gmatch(path, "[^/]+") do
+		made = made and made .. "/" .. part or part
+		if not isfolder(made) then makefolder(made) end
+	end
+end
 
 -- An element's value in the form configs store it.
 local function encodeValue(object)
@@ -6267,10 +6280,11 @@ end
 
 function Window:ListConfigs()
 	local names = {}
-	if typeof(listfiles) == "function" and typeof(isfolder) == "function" and isfolder("Blossom") then
-		for _, path in listfiles("Blossom") do
+	if typeof(listfiles) == "function" and typeof(isfolder) == "function" and isfolder(ConfigFolder) then
+		local shared = ConfigFolder == DataFolder -- the menu's own files are not configs
+		for _, path in listfiles(ConfigFolder) do
 			local name = string.match(path, "([^/\\]+)%.json$")
-			if name and name ~= "favourites" and name ~= "plugins" then table.insert(names, name) end
+			if name and not (shared and (name == "favourites" or name == "plugins" or name == "layout")) then table.insert(names, name) end
 		end
 	else
 		for name in ConfigMemory do table.insert(names, name) end
@@ -6279,23 +6293,29 @@ function Window:ListConfigs()
 	return names
 end
 
-function Window:SaveConfig(name)
-	local json = self:_serialize()
+local function writeConfig(name, json)
 	if typeof(writefile) == "function" then
-		if typeof(isfolder) == "function" and not isfolder("Blossom") then makefolder("Blossom") end
+		ensureFolder(ConfigFolder)
 		writefile(configPath(name), json)
 	else
 		ConfigMemory[name] = json
 	end
 end
 
-function Window:LoadConfig(name)
-	local json
+function Window:SaveConfig(name)
+	writeConfig(name, self:_serialize())
+end
+
+-- A config's text as it is stored, or nil.
+function Window:ReadConfig(name)
 	if typeof(readfile) == "function" and typeof(isfile) == "function" and isfile(configPath(name)) then
-		json = readfile(configPath(name))
-	else
-		json = ConfigMemory[name]
+		return readfile(configPath(name))
 	end
+	return ConfigMemory[name]
+end
+
+function Window:LoadConfig(name)
+	local json = self:ReadConfig(name)
 	if json then return self:_deserialize(json) end
 	return false
 end
@@ -6307,12 +6327,12 @@ function Window:DeleteConfig(name)
 	ConfigMemory[name] = nil
 end
 
-local AUTOLOAD_PATH = "Blossom/autoload.txt"
 local AutoloadMemory
 
 local function readAutoload()
 	if typeof(readfile) == "function" and typeof(isfile) == "function" then
-		return isfile(AUTOLOAD_PATH) and readfile(AUTOLOAD_PATH) or nil
+		local path = dataPath("autoload.txt")
+		return isfile(path) and readfile(path) or nil
 	end
 	return AutoloadMemory
 end
@@ -6321,10 +6341,10 @@ local function writeAutoload(name)
 	if typeof(writefile) ~= "function" then
 		AutoloadMemory = name
 	elseif name then
-		if typeof(isfolder) == "function" and not isfolder("Blossom") then makefolder("Blossom") end
-		writefile(AUTOLOAD_PATH, name)
-	elseif typeof(delfile) == "function" and typeof(isfile) == "function" and isfile(AUTOLOAD_PATH) then
-		delfile(AUTOLOAD_PATH)
+		ensureFolder(DataFolder)
+		writefile(dataPath("autoload.txt"), name)
+	elseif typeof(delfile) == "function" and typeof(isfile) == "function" and isfile(dataPath("autoload.txt")) then
+		delfile(dataPath("autoload.txt"))
 	end
 end
 
@@ -6356,7 +6376,7 @@ function LayoutStore.write(places)
 		return
 	end
 	pcall(function()
-		if typeof(isfolder) == "function" and not isfolder("Blossom") then makefolder("Blossom") end
+		ensureFolder(DataFolder)
 		writefile(LayoutStore.Path, HttpService:JSONEncode(places))
 	end)
 end
@@ -6397,7 +6417,7 @@ function FavouritesStore.write(list)
 		FavouritesStore.Memory = table.clone(list)
 		return
 	end
-	if typeof(isfolder) == "function" and not isfolder("Blossom") then makefolder("Blossom") end
+	ensureFolder(DataFolder)
 	writefile(FavouritesStore.Path, HttpService:JSONEncode(list))
 end
 
@@ -6422,6 +6442,107 @@ local function restoreFrom(object, snapshot, silent)
 	else
 		object:Set(copyValue(snapshot.Value), silent)
 	end
+end
+
+-- Shared configs hold only what differs from how the menu starts: the whole of it is too long to paste into a text box.
+-- the value a config would store for an element nobody has touched
+local function encodeDefault(object)
+	local snapshot = object.ResetTo
+	if object.Swatch then return { Color = snapshot.Value:ToHex(), Alpha = snapshot.Alpha } end
+	if object.Chip then return { Key = snapshot.Key and snapshot.Key.Name or false, Mode = snapshot.Mode } end
+	if object.Multi then
+		local list = {}
+		for option, enabled in snapshot.Value do
+			if enabled then table.insert(list, option) end
+		end
+		return list
+	end
+	return snapshot.Value
+end
+
+local function sameValue(a, b)
+	if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+	if #a > 0 or #b > 0 then
+		-- the options of a multi select come in no particular order
+		a, b = table.clone(a), table.clone(b)
+		table.sort(a, function(x, y) return tostring(x) < tostring(y) end)
+		table.sort(b, function(x, y) return tostring(x) < tostring(y) end)
+	end
+	for key, value in a do
+		if not sameValue(value, b[key]) then return false end
+	end
+	for key in b do
+		if a[key] == nil then return false end
+	end
+	return true
+end
+
+-- The text to share for a config, or for the settings as they are when no name is given.
+function Window:ExportConfig(name)
+	local json = name and self:ReadConfig(name) or self:_serialize()
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, json)
+	if not ok or type(data) ~= "table" then return nil end
+
+	local values = {}
+	for flag, value in data do
+		local object = self.Flags[flag]
+		if not (object and object.ResetTo and sameValue(value, encodeDefault(object))) then
+			values[flag] = value
+		end
+	end
+	return HttpService:JSONEncode({ Format = "Changes", Values = values })
+end
+
+-- Loads text from somewhere else and saves it as a config: an export, or a whole config file. Returns the name it was
+-- given, or nil when the text is neither. A config that is already there is never written over.
+function Window:ImportConfig(name, json)
+	if type(json) ~= "string" then return nil end
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, json)
+	if not ok or type(data) ~= "table" then return nil end
+
+	local changes = data.Format == "Changes"
+	local values = data
+	if changes then values = data.Values end
+	if type(values) ~= "table" then return nil end
+
+	local known = false
+	for flag in values do
+		if self.Flags[flag] then known = true break end
+	end
+	-- an export with nothing changed is still one
+	if not known and not (changes and next(values) == nil) then return nil end
+
+	-- it becomes a file name, so nothing that means something in a path
+	name = string.gsub(name or "", '[\\/:*?"<>|%.%c]', "")
+	name = string.match(name, "^%s*(.-)%s*$")
+	if name == "" then name = "Imported" end
+
+	local taken = {}
+	for _, other in self:ListConfigs() do taken[string.lower(other)] = true end
+	local free, n = name, 1
+	while taken[string.lower(free)] do
+		n += 1
+		free = name .. " " .. n
+	end
+
+	-- what an export leaves out was at its default there, so it goes back to it here
+	if changes then
+		for flag, object in self.Flags do
+			if values[flag] == nil and object.ResetTo then pcall(restoreFrom, object, object.ResetTo) end
+		end
+		table.clear(self.UnclaimedValues)
+	end
+	for flag, value in values do
+		local object = self.Flags[flag]
+		if object then
+			decodeInto(object, value)
+		else
+			self.UnclaimedValues[flag] = value
+		end
+	end
+
+	self:SaveConfig(free)
+	return free
 end
 
 local MenuKinds = {
@@ -6741,7 +6862,7 @@ end
 
 
 -------------------------------------------------------------------------------
--- Plugins: every .lua file in Blossom/Plugins runs once the menu is built, with a Plugin object
+-- Plugins: every .lua file in the Plugins folder runs once the menu is built, with a Plugin object
 -- as its argument. Each plugin may make one tab, which goes under a "Plugins" category; the
 -- category only exists while some plugin has a tab. Plugins can be turned off on the Settings
 -- page, which removes their tab and everything they connected through the Plugin object.
@@ -6775,7 +6896,7 @@ function PluginStore.write(off)
 	local list = {}
 	for name in off do table.insert(list, name) end
 	table.sort(list)
-	if typeof(isfolder) == "function" and not isfolder("Blossom") then makefolder("Blossom") end
+	ensureFolder(DataFolder)
 	writefile(PluginStore.Path, HttpService:JSONEncode({ Disabled = list }))
 end
 
@@ -6790,7 +6911,7 @@ local function pluginNameOf(path)
 end
 
 -- Finds plugins: those passed to Blossom.new({ Plugins = { Name = function(Plugin) end } }), then
--- the files in Blossom/Plugins. Keeps the entries of plugins already known.
+-- the files in the Plugins folder. Keeps the entries of plugins already known.
 function Window:_scanPlugins()
 	local found, seen = {}, {}
 	local function add(name, fields)
@@ -6807,10 +6928,7 @@ function Window:_scanPlugins()
 	if self.PluginFolderOn and typeof(listfiles) == "function" and typeof(isfolder) == "function" then
 		if not isfolder(PLUGIN_FOLDER) and typeof(makefolder) == "function" then
 			-- Made up front so users can find where scripts go.
-			pcall(function()
-				if not isfolder("Blossom") then makefolder("Blossom") end
-				makefolder(PLUGIN_FOLDER)
-			end)
+			pcall(ensureFolder, PLUGIN_FOLDER)
 		end
 		local ok, paths = pcall(listfiles, PLUGIN_FOLDER)
 		if ok and type(paths) == "table" then
@@ -7183,6 +7301,38 @@ function Window:BuildSettings(tab)
 		if selected then
 			self:SaveConfig(selected)
 			self:Notify(('Overwrote "%s".'):format(selected))
+		end
+	end })
+
+	-- configs as text, to share them or move them to another computer
+	profiles:Divider()
+	local importBox = profiles:Textbox({ Placeholder = "Paste a config here", NoSave = true })
+	profiles:Button({ Name = "Import", Callback = function()
+		-- what is in the box, else the clipboard where it can be read
+		local text = importBox.Instance.Text
+		if text == "" and typeof(getclipboard) == "function" then
+			local ok, clip = pcall(getclipboard)
+			if ok and type(clip) == "string" then text = clip end
+		end
+		local name = self:ImportConfig(nameBox.Instance.Text, text)
+		if not name then
+			self:Notify({ Text = text == "" and "Paste a config into the box first." or "That text is not a config for this menu." })
+			return
+		end
+		importBox:Set("", true)
+		refreshList()
+		self:Notify(('Imported "%s" and loaded it.'):format(name))
+	end })
+	profiles:Button({ Name = "Export", Callback = function()
+		-- the selected config, or with none selected the settings as they are now
+		local json = self:ExportConfig(selected)
+		if not json then return end
+		local what = selected and ('"%s"'):format(selected) or "your current settings"
+		if typeof(setclipboard) == "function" and pcall(setclipboard, json) then
+			self:Notify(("Copied %s to the clipboard."):format(what))
+		else
+			importBox:Set(json, true)
+			self:Notify({ Text = "No clipboard here. Copy it from the box." })
 		end
 	end })
 
@@ -7643,6 +7793,10 @@ local LastWindow
 
 function Blossom.new(options)
 	options = options or {}
+	DataFolder = options.Folder or "Blossom"
+	ConfigFolder = options.ConfigFolder or DataFolder
+	LayoutStore.Path, FavouritesStore.Path = dataPath("layout.json"), dataPath("favourites.json")
+	PluginStore.Path, PLUGIN_FOLDER = dataPath("plugins.json"), dataPath("Plugins")
 	local globalEnv = typeof(getgenv) == "function" and getgenv() or nil
 	local previous = LastWindow or (globalEnv and globalEnv.__BlossomWindow)
 	if previous then pcall(previous.Destroy, previous) end
