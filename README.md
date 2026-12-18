@@ -1,0 +1,107 @@
+<div align="center">
+
+# Isabelle
+
+The open source script for Apocalypse Rising 2.
+
+</div>
+
+<div align="center">
+
+[![Release](https://img.shields.io/github/v/release/catpaint/isabelle?style=flat-square&color=7ab0ff&labelColor=11131a&label=release)](https://github.com/catpaint/isabelle/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/catpaint/isabelle/total?style=flat-square&color=7ab0ff&labelColor=11131a)](https://github.com/catpaint/isabelle/releases)
+[![Last commit](https://img.shields.io/github/last-commit/catpaint/isabelle?style=flat-square&color=7ab0ff&labelColor=11131a)](https://github.com/catpaint/isabelle/commits/main)
+[![Stars](https://img.shields.io/github/stars/catpaint/isabelle?style=flat-square&color=7ab0ff&labelColor=11131a)](https://github.com/catpaint/isabelle/stargazers)
+[![License](https://img.shields.io/github/license/catpaint/isabelle?style=flat-square&color=7ab0ff&labelColor=11131a)](LICENSE)
+
+**[Latest release](https://github.com/catpaint/isabelle/releases/latest)**
+
+</div>
+
+<div align="center">
+
+<img width="900" alt="Features: everything, in one menu" src="Assets/Thread/showcase/strip_features.png" />
+
+</div>
+
+<div align="center">
+
+<img width="900" alt="Aim, see, move, drive, command and loot" src="Assets/Thread/showcase/features.png" />
+
+</div>
+
+<details>
+<summary><b>Full feature list</b></summary>
+<br/>
+
+### ⚔️ Combat
+
+- Ragebot, silent aim, camera aim, trigger bot and autoshoot
+- Target selection with checks, hit chance, a whitelist, marked targets and a target card
+- Hitbox expander
+- No Recoil, No Spread, Instant Hit, Wallbang, Manipulation and All Fire Modes
+- Instant and auto reload, keep firing, auto fill magazines and grab ground ammo
+- Melee and shove aura, burst melee, long reach and grenade throw aim
+- Bullet tracers, hit sounds, hit notifications and a shot log
+- Custom crosshair
+
+### 👁️ Visuals
+
+- Player ESP with skeletons, chams, off-screen arrows, flags and an editable preview
+- Zombie, loot and vehicle ESP, loot filters, and players on the map
+- Event Finder
+- Fullbright, fog, sky, clouds and color controls
+- Field of view, zoom and screen effect removals
+- Costume, body and weapon cosmetics
+
+### 🏃 Movement
+
+- Fly, Free Cam, Spider, Anti Aim, Fake Lag and Spin Bot
+- Sprint and aim options, Bunny Hop, instant vault and climb, equipping on ladders and in seats, shooting a carried gun without taking it out and fast use
+- Spectate, teleport to a player or vehicle, and respawn options
+
+### 🎒 Vehicles, zombies and looting
+
+- Vehicle fly, handling, aura and tire damage protection
+- Claim, freeze and orbit zombies, or send them to a player
+- Auto Loot, auto consume, instant interact and longer reach
+
+### 🛠️ Utility and menu
+
+- Anti AFK, join, staff, nearby player and low health alerts
+- Auto Ping and a watermark
+- 21 themes and saved configs
+
+</details>
+
+<div align="center">
+
+<img width="900" alt="Get started: one line to run it" src="Assets/Thread/showcase/strip_run.png" />
+
+</div>
+
+```lua
+loadstring(game:HttpGet("https://github.com/catpaint/isabelle/releases/latest/download/Release.luau"))()
+```
+
+- It waits for your first spawn, then asks before anything is loaded
+- <kbd>Right Shift</kbd> opens and closes the menu (you can change the key)
+- Right-click any toggle to give it a keybind
+- It tells you when a newer version is out and can load it for you
+- Built and tested on Volt
+
+<div align="center">
+
+<img width="900" alt="Read first: know the risk" src="Assets/Thread/showcase/strip_warning.png" />
+
+</div>
+
+> The game's anti-cheat can detect this script, and using it can get your account banned. Use an account you are willing to lose.
+>
+> Some features can also be refused by the server. The menu marks the riskier ones.
+
+<div align="center">
+
+Isabelle is released under the [GNU GPL v3](LICENSE).
+
+</div>
