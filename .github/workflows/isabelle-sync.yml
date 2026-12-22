@@ -1,0 +1,50 @@
+name: Isabelle Auto Update
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/isabelle-sync.yml'
+  schedule:
+    - cron: '0 * * * *'
+
+permissions:
+  contents: write
+
+concurrency: isabelle-update
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download and publish Isabelle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          SOURCE="wis-hh/citadelle"
+          TARGET="catpaint/isabelle"
+
+          VERSION=$(gh api "repos/$SOURCE/releases/latest" --jq '.tag_name')
+
+          echo "Latest version: $VERSION"
+
+          if gh release view "$VERSION" --repo "$TARGET" >/dev/null 2>&1; then
+            echo "Already published"
+            exit 0
+          fi
+
+          mkdir downloads
+
+          gh release download "$VERSION" \
+            --repo "$SOURCE" \
+            --dir downloads
+
+          gh release create "$VERSION" downloads/* \
+            --repo "$TARGET" \
+            --title "Isabelle $VERSION" \
+            --notes "Isabelle $VERSION
+
+          Original release: https://github.com/$SOURCE/releases/tag/$VERSION" \
+            --latest
